@@ -2,18 +2,18 @@ name: Kripto Formasyon Tarayıcı (Telegram Bot)
 
 on:
   schedule:
-    # Her saat başı (mum kapanışından 5 dk sonra) 4h ve 1d taraması yapar
-    - cron: "5 * * * *"
+    # Her gün 00:10 UTC (Türkiye saati 03:10 - günlük mum kapanışından 10 dk sonra)
+    - cron: "10 0 * * *"
   workflow_dispatch:
     inputs:
       symbols:
-        description: "Pariteler (boş bırakılırsa varsayılan liste kullanılır)"
+        description: "Pariteler (boş bırakılırsa binance_spot_usdt.txt tamamı taranır)"
         required: false
         default: ""
       timeframes:
-        description: "Zaman dilimleri (örn. 4h,1d)"
+        description: "Zaman dilimi (varsayılan: 1d)"
         required: false
-        default: ""
+        default: "1d"
       recent_bars:
         description: "Son kaç mum içinde biten formasyonlar bildirilsin"
         required: false
@@ -26,7 +26,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     steps:
       - name: Depoyu indir
@@ -49,13 +49,13 @@ jobs:
           restore-keys: |
             alerts-state-
 
-      - name: Formasyonları tara ve Telegram'a bildir
+      - name: Günlük formasyonları tara ve Telegram'a bildir
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || vars.TELEGRAM_CHAT_ID || '' }}
           TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID || vars.TELEGRAM_THREAD_ID || '' }}
-          SYMBOLS: ${{ github.event.inputs.symbols || vars.SYMBOLS || 'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,AVAXUSDT' }}
-          TIMEFRAMES: ${{ github.event.inputs.timeframes || vars.TIMEFRAMES || '4h,1d' }}
+          SYMBOLS: ${{ github.event.inputs.symbols || vars.SYMBOLS || '' }}
+          TIMEFRAMES: ${{ github.event.inputs.timeframes || vars.TIMEFRAMES || '1d' }}
           RECENT_BARS: ${{ github.event.inputs.recent_bars || vars.RECENT_BARS || '8' }}
           CANDLE_LIMIT: ${{ vars.CANDLE_LIMIT || '300' }}
           ENABLED_PATTERNS: ${{ vars.ENABLED_PATTERNS || '' }}
