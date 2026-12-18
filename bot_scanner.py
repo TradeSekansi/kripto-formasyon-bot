@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
 Automated Crypto Chart Pattern Scanner & Telegram Alert Bot.
-Continuously (or on-demand via --once) scans Binance pairs across timeframes,
-filters for freshly formed/active chart patterns, renders TradingView-style
-candlestick charts showing the latest state, and sends them to Telegram.
+Scans Binance pairs across timeframes, confirms actual candle-close breakouts
+using the same geometry drawn on the chart, renders dark-theme candlestick charts,
+and sends alerts to Telegram.
 """
 
 import argparse
@@ -13,6 +13,7 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 from dotenv import load_dotenv
+import numpy as np
 import pandas as pd
 
 from chart_drawer import render_pattern_chart
@@ -20,6 +21,151 @@ from enhanced_patterns import EnhancedPatternDetector
 from pattern_detector import PatternDetector
 from state_store import AlertStateStore
 from telegram_notifier import TelegramNotifier, build_alert_caption
+
+
+def _format_level(price: float) -> str:
+    if price >= 1000:
+        return f"{price:,.2f}"
+    if price >= 1:
+        return f"{price:,.4f}"
+    return f"{price:,.6f}"
+
+
+def check_pattern_breakout(
+    prices: pd.DataFrame,
+    max_min: pd.Series,
+    pattern_name: str,
+    start_idx: int,
+    end_idx: int,
+    buffer_pct: float = 0.001,
+) -> Tuple[bool, str, Optional[float]]:
+    """
+    Verify whether a confirmed candle-close breakout has actually occurred for the pattern.
+    Uses the last closed candle (`iloc[-2]`) so unclosed wick spikes do not trigger false alerts.
+
+    Returns:
+        (is_broken, breakout_label, trigger_level)
+    """
+    if len(prices) < 5:
+        return False, "", None
+
+    # Use last closed candle for confirmation; current candle must still hold the breakout side
+    check_idx = len(prices) - 2
+    closed_price = float(prices["c"].iloc[check_idx])
+    live_price = float(prices["c"].iloc[-1])
+
+    seg = max_min[(max_min.index >= start_idx) & (max_min.index <= end_idx)]
+
+    # 1. Reversal patterns with neckline (HS, IHS, DB, DT)
+    if pattern_name in ("HS", "IHS", "DB", "DT"):
+        if len(seg) < 5:
+            return False, "", None
+        x_neck = np.array([seg.index[1], seg.index[3]], dtype=float)
+        y_neck = np.array([seg.iloc[1], seg.iloc[3]], dtype=float)
+        if x_neck[1] == x_neck[0]:
+            return False, "", None
+        m, b_int = np.polyfit(x_neck, y_neck, 1)
+        level = float(m * check_idx + b_int)
+
+        if pattern_name in ("IHS", "DB"):
+            if closed_price > level * (1 + buffer_pct) and live_price > level:
+                return True, "Yukarı Kırılım Onaylandı", level
+        else:
+            if closed_price < level * (1 - buffer_pct) and live_price < level:
+                return True, "Aşağı Kırılım Onaylandı", level
+        return False, "", level
+
+    # 2. Triangles & Wedges (upper & lower trendlines)
+    if pattern_name in (
+        "ASCENDING_TRIANGLE",
+        "DESCENDING_TRIANGLE",
+        "SYMMETRICAL_TRIANGLE",
+        "RISING_WEDGE",
+        "FALLING_WEDGE",
+    ):
+        pat_df = prices.iloc[start_idx : end_idx + 1]
+        if len(pat_df) < 4:
+            return False, "", None
+        x_pat = np.arange(start_idx, end_idx + 1, dtype=float)
+        win = max(2, min(4, len(pat_df) // 3))
+        roll_h = pat_df["h"].rolling(win, center=True, min_periods=1).max().values
+        roll_l = pat_df["l"].rolling(win, center=True, min_periods=1).min().values
+        mh, bh = np.polyfit(x_pat, roll_h, 1)
+        ml, bl = np.polyfit(x_pat, roll_l, 1)
+        upper_level = float(mh * check_idx + bh)
+        lower_level = float(ml * check_idx + bl)
+
+        if pattern_name in ("ASCENDING_TRIANGLE", "FALLING_WEDGE"):
+            if closed_price > upper_level * (1 + buffer_pct) and live_price > upper_level:
+                return True, "Yukarı Kırılım Onaylandı", upper_level
+            return False, "", upper_level
+
+        if pattern_name in ("DESCENDING_TRIANGLE", "RISING_WEDGE"):
+            if closed_price < lower_level * (1 - buffer_pct) and live_price < lower_level:
+                return True, "Aşağı Kırılım Onaylandı", lower_level
+            return False, "", lower_level
+
+        # Symmetrical triangle can break either direction
+        if closed_price > upper_level * (1 + buffer_pct) and live_price > upper_level:
+            return True, "Yukarı Kırılım Onaylandı", upper_level
+        if closed_price < lower_level * (1 - buffer_pct) and live_price < lower_level:
+            return True, "Aşağı Kırılım Onaylandı", lower_level
+        return False, "", None
+
+    # 3. Channels (parallel upper & lower bands)
+    if pattern_name in ("ASCENDING_CHANNEL", "DESCENDING_CHANNEL", "HORIZONTAL_CHANNEL"):
+        pat_df = prices.iloc[start_idx : end_idx + 1]
+        if len(pat_df) < 4:
+            return False, "", None
+        x_pat = np.arange(start_idx, end_idx + 1, dtype=float)
+        mh, _ = np.polyfit(x_pat, pat_df["h"].values, 1)
+        ml, _ = np.polyfit(x_pat, pat_df["l"].values, 1)
+        avg_m = (mh + ml) / 2.0
+        upper_offset = np.max(pat_df["h"].values - avg_m * x_pat)
+        lower_offset = np.min(pat_df["l"].values - avg_m * x_pat)
+        upper_level = float(avg_m * check_idx + upper_offset)
+        lower_level = float(avg_m * check_idx + lower_offset)
+
+        if closed_price > upper_level * (1 + buffer_pct) and live_price > upper_level:
+            return True, "Yukarı Kanal Kırılımı", upper_level
+        if closed_price < lower_level * (1 - buffer_pct) and live_price < lower_level:
+            return True, "Aşağı Kanal Kırılımı", lower_level
+        return False, "", None
+
+    # 4. Flags (consolidation channel breakout in trend direction)
+    if pattern_name in ("BULL_FLAG", "BEAR_FLAG"):
+        split_idx = min(start_idx + 10, end_idx)
+        flag_df = prices.iloc[split_idx : end_idx + 1]
+        if len(flag_df) < 3:
+            return False, "", None
+        xf = np.arange(split_idx, end_idx + 1, dtype=float)
+        mf, _ = np.polyfit(xf, flag_df["c"].values, 1)
+        up_b = np.max(flag_df["h"].values - mf * xf)
+        lo_b = np.min(flag_df["l"].values - mf * xf)
+        upper_level = float(mf * check_idx + up_b)
+        lower_level = float(mf * check_idx + lo_b)
+
+        if pattern_name == "BULL_FLAG":
+            if closed_price > upper_level * (1 + buffer_pct) and live_price > upper_level:
+                return True, "Yukarı Bayrak Kırılımı", upper_level
+            return False, "", upper_level
+        else:
+            if closed_price < lower_level * (1 - buffer_pct) and live_price < lower_level:
+                return True, "Aşağı Bayrak Kırılımı", lower_level
+            return False, "", lower_level
+
+    # 5. Cup and Handle (rim resistance breakout)
+    if pattern_name == "CUP_AND_HANDLE":
+        cup_end = min(start_idx + 30, end_idx)
+        cup_df = prices.iloc[start_idx : cup_end + 1]
+        if len(cup_df) < 6:
+            return False, "", None
+        rim = float(max(cup_df.iloc[:5]["h"].max(), cup_df.iloc[-5:]["h"].max()))
+        if closed_price > rim * (1 + buffer_pct) and live_price > rim:
+            return True, "Yukarı Kırılım Onaylandı", rim
+        return False, "", rim
+
+    return False, "", None
 
 
 def filter_fresh_patterns(
@@ -43,7 +189,6 @@ def filter_fresh_patterns(
             (int(s), int(e)) for s, e in occurrences if int(e) >= min_end_idx
         ]
         if recent_occ:
-            # Pick the latest ending occurrence for this pattern type
             best_start, best_end = max(recent_occ, key=lambda x: (x[1], x[0]))
             fresh.append((pattern_name, best_start, best_end))
 
@@ -60,10 +205,11 @@ def scan_symbol_timeframe(
     notifier: Optional[TelegramNotifier],
     enabled_patterns: Optional[List[str]] = None,
     dry_run: bool = False,
+    require_breakout: bool = True,
     smoothing: int = 3,
     window_range: int = 3,
 ) -> int:
-    """Scan a single symbol + interval, render charts, and notify Telegram for new patterns."""
+    """Scan a single symbol + interval, require breakout confirmation, render charts, and notify Telegram."""
     detector = PatternDetector(symbol=symbol, interval=interval)
     enhanced = EnhancedPatternDetector()
 
@@ -91,6 +237,16 @@ def scan_symbol_timeframe(
     last_candle_str = prices.index[-1].strftime("%Y-%m-%d %H:%M")
 
     for pattern_name, start_idx, end_idx in fresh_patterns:
+        is_broken, breakout_label, trigger_level = check_pattern_breakout(
+            prices=prices,
+            max_min=max_min,
+            pattern_name=pattern_name,
+            start_idx=start_idx,
+            end_idx=end_idx,
+        )
+        if require_breakout and not is_broken:
+            continue
+
         start_time_str = prices.index[start_idx].strftime("%Y-%m-%d %H:%M")
         end_time_str = prices.index[end_idx].strftime("%Y-%m-%d %H:%M")
 
@@ -124,14 +280,22 @@ def scan_symbol_timeframe(
             last_candle_time=last_candle_str,
             bars_since_end=bars_since_end,
         )
+        if is_broken and trigger_level is not None:
+            level_txt = _format_level(trigger_level)
+            lines = caption.splitlines()
+            lines = [ln for ln in lines if not ln.startswith("• <b>Durum:</b>")]
+            lines.append(
+                f"• <b>Kırılım:</b> ✅ {breakout_label} (Seviye: <code>{level_txt}</code>)"
+            )
+            caption = "\n".join(lines)
 
         if dry_run:
-            print(f"[DRY-RUN] {symbol} {interval} | {pattern_name} -> {chart_path}")
+            print(f"[DRY-RUN] {symbol} {interval} | {pattern_name} ({breakout_label}) -> {chart_path}")
             sent_count += 1
         else:
             if notifier is None or not notifier.is_configured():
                 raise ValueError(
-                    "Telegram gönderimi için .env içinde TELEGRAM_BOT_TOKEN ve TELEGRAM_CHAT_ID tanımlı olmalıdır."
+                    "Telegram gönderimi için TELEGRAM_BOT_TOKEN ve TELEGRAM_CHAT_ID tanımlı olmalıdır."
                 )
             notifier.send_pattern_photo(image_path=chart_path, caption=caption)
             state_store.mark_sent(
@@ -141,7 +305,7 @@ def scan_symbol_timeframe(
                 start_time=start_time_str,
                 end_time=end_time_str,
             )
-            print(f"[SENT] {symbol} {interval} | {pattern_name} -> Telegram")
+            print(f"[SENT] {symbol} {interval} | {pattern_name} ({breakout_label}) -> Telegram")
             sent_count += 1
 
     return sent_count
@@ -179,7 +343,7 @@ def main():
     )
     parser.add_argument(
         "--timeframes",
-        help="Virgülle ayrılmış zaman dilimleri (örn. 15m,1h,4h)",
+        help="Virgülle ayrılmış zaman dilimleri (örn. 4h,1d)",
     )
     parser.add_argument(
         "--recent-bars",
@@ -193,14 +357,16 @@ def main():
         default=int(os.getenv("SCAN_INTERVAL_SEC", "300")),
         help="Sürekli modda tarama aralığı (saniye, varsayılan: 300)",
     )
+    parser.add_argument(
+        "--allow-unbroken",
+        action="store_true",
+        help="Kırılım teyidi olmadan da formasyonları bildir (varsayılan: sadece kırılım olanlar)",
+    )
     args = parser.parse_args()
 
-    bot_token = (
-        os.getenv("TELEGRAM_BOT_TOKEN")
-        or "8842296572:AAHk3sgvOxO43LxVRnD9O6zutYmPAlpEsrU"
-    )
-    chat_id = os.getenv("TELEGRAM_CHAT_ID") or "-1003848979233"
-    thread_id = os.getenv("TELEGRAM_THREAD_ID", "").strip() or "1069"
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
+    thread_id = os.getenv("TELEGRAM_THREAD_ID", "").strip() or None
     notifier = TelegramNotifier(
         bot_token=bot_token, chat_id=chat_id, message_thread_id=thread_id
     )
@@ -209,7 +375,7 @@ def main():
         bot_info = notifier.test_connection()
         print(f"Bot doğrulandı: @{bot_info.get('username')}")
         notifier.send_message(
-            "✅ <b>Kripto Formasyon Botu bağlandı!</b>\nYeni formasyon tespit edildiğinde grafik görüntüsüyle birlikte buraya bildirilecektir."
+            "✅ <b>Kripto Formasyon Botu bağlandı!</b>\nKırılımı onaylanan yeni formasyonlar grafik görüntüsüyle birlikte buraya bildirilecektir."
         )
         print("Test mesajı Telegram'a gönderildi.")
         return
@@ -217,7 +383,7 @@ def main():
     symbols = (
         [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
         if args.symbols
-        else [s.upper() for s in _parse_csv_env("SYMBOLS", "BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT")]
+        else [s.upper() for s in _parse_csv_env("SYMBOLS", "BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,AVAXUSDT")]
     )
     timeframes = (
         [t.strip() for t in args.timeframes.split(",") if t.strip()]
@@ -239,7 +405,7 @@ def main():
 
     print(
         f"Tarama başlatılıyor | Pariteler: {', '.join(symbols)} | "
-        f"Zaman dilimleri: {', '.join(timeframes)} | Dry-run: {args.dry_run}"
+        f"Zaman dilimleri: {', '.join(timeframes)} | Sadece kırılım: {not args.allow_unbroken}"
     )
 
     while True:
@@ -260,6 +426,7 @@ def main():
                         notifier=notifier,
                         enabled_patterns=enabled_patterns,
                         dry_run=args.dry_run,
+                        require_breakout=not args.allow_unbroken,
                     )
                     total_alerts += count
                 except Exception as exc:
