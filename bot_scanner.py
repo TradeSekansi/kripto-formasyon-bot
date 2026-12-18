@@ -298,6 +298,7 @@ def scan_symbol_timeframe(
                     "Telegram gönderimi için TELEGRAM_BOT_TOKEN ve TELEGRAM_CHAT_ID tanımlı olmalıdır."
                 )
             notifier.send_pattern_photo(image_path=chart_path, caption=caption)
+            time.sleep(1.2)  # Telegram rate-limit koruması
             state_store.mark_sent(
                 symbol=symbol,
                 interval=interval,
@@ -309,6 +310,32 @@ def scan_symbol_timeframe(
             sent_count += 1
 
     return sent_count
+
+
+STABLECOIN_PAIRS = {
+    "USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "USDEUSDT", "USDSUSDT",
+    "USD1USDT", "EURUSDT", "EURIUSDT", "RLUSDUSDT", "XUSDUSDT",
+    "BFUSDUSDT", "RWUSDUSDT",
+}
+
+
+def load_symbols_from_file(filepath: str = "binance_spot_usdt.txt") -> List[str]:
+    """Load TradingView/Binance watchlist symbols (e.g. BINANCE:BTCUSDT) from a text file."""
+    if not os.path.exists(filepath):
+        return []
+    with open(filepath, "r", encoding="utf-8") as f:
+        raw = f.read()
+    seen = set()
+    symbols: List[str] = []
+    for item in raw.replace("\n", ",").split(","):
+        sym = item.strip().split(":")[-1].strip().upper()
+        if not sym or not sym.isascii() or not sym.isalnum():
+            continue
+        if sym in STABLECOIN_PAIRS or sym in seen:
+            continue
+        seen.add(sym)
+        symbols.append(sym)
+    return symbols
 
 
 def _parse_csv_env(name: str, default: str) -> List[str]:
@@ -343,7 +370,7 @@ def main():
     )
     parser.add_argument(
         "--timeframes",
-        help="Virgülle ayrılmış zaman dilimleri (örn. 4h,1d)",
+        help="Virgülle ayrılmış zaman dilimleri (örn. 1d)",
     )
     parser.add_argument(
         "--recent-bars",
@@ -380,15 +407,20 @@ def main():
         print("Test mesajı Telegram'a gönderildi.")
         return
 
-    symbols = (
-        [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
-        if args.symbols
-        else [s.upper() for s in _parse_csv_env("SYMBOLS", "BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,AVAXUSDT")]
-    )
+    symbols_file = os.getenv("SYMBOLS_FILE", "binance_spot_usdt.txt")
+    env_symbols = [s.upper() for s in _parse_csv_env("SYMBOLS", "")]
+    if args.symbols:
+        symbols = [s.strip().split(":")[-1].strip().upper() for s in args.symbols.split(",") if s.strip()]
+    elif env_symbols:
+        symbols = [s.split(":")[-1].strip() for s in env_symbols]
+    else:
+        file_symbols = load_symbols_from_file(symbols_file)
+        symbols = file_symbols if file_symbols else ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "AVAXUSDT"]
+
     timeframes = (
         [t.strip() for t in args.timeframes.split(",") if t.strip()]
         if args.timeframes
-        else _parse_csv_env("TIMEFRAMES", "4h,1d")
+        else _parse_csv_env("TIMEFRAMES", "1d")
     )
     enabled_patterns_raw = os.getenv("ENABLED_PATTERNS", "").strip()
     enabled_patterns = (
@@ -404,7 +436,7 @@ def main():
     os.makedirs(charts_dir, exist_ok=True)
 
     print(
-        f"Tarama başlatılıyor | Pariteler: {', '.join(symbols)} | "
+        f"Tarama başlatılıyor | Parite sayısı: {len(symbols)} | "
         f"Zaman dilimleri: {', '.join(timeframes)} | Sadece kırılım: {not args.allow_unbroken}"
     )
 
@@ -431,7 +463,7 @@ def main():
                     total_alerts += count
                 except Exception as exc:
                     print(f"[HATA] {symbol} ({tf}): {exc}")
-                time.sleep(0.3)
+                time.sleep(0.1)
 
         print(f"Tur tamamlandı. Gönderilen/üretilen yeni bildirim: {total_alerts}")
         if args.once:
