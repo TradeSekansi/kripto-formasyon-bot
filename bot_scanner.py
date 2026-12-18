@@ -168,6 +168,7 @@ def scan_symbol_timeframe(
     enabled_patterns: Optional[List[str]] = None,
     dry_run: bool = False,
     require_breakout: bool = True,
+    only_long: bool = True,
     smoothing: int = 3,
     window_range: int = 3,
 ) -> int:
@@ -207,6 +208,8 @@ def scan_symbol_timeframe(
             end_idx=end_idx,
         )
         if require_breakout and not is_broken:
+            continue
+        if only_long and "Yukarı" not in breakout_label:
             continue
 
         start_time_str = prices.index[start_idx].strftime("%Y-%m-%d %H:%M")
@@ -331,6 +334,11 @@ def main():
         action="store_true",
         help="Kırılım teyidi olmadan da formasyonları bildir (varsayılan: sadece kırılım olanlar)",
     )
+    parser.add_argument(
+        "--include-short",
+        action="store_true",
+        help="Short (aşağı kırılım) sinyallerini de dahil et (varsayılan: sadece long)",
+    )
     args = parser.parse_args()
 
     bot_token = (
@@ -390,7 +398,7 @@ def main():
 
     print(
         f"Tarama başlatılıyor | Parite sayısı: {len(symbols)} | "
-        f"Zaman dilimleri: {', '.join(timeframes)} | Sadece kırılım: {not args.allow_unbroken}"
+        f"Zaman dilimleri: {', '.join(timeframes)} | Sadece kırılım: {not args.allow_unbroken} | Sadece LONG: {not args.include_short}"
     )
 
     while True:
@@ -412,6 +420,7 @@ def main():
                         enabled_patterns=enabled_patterns,
                         dry_run=args.dry_run,
                         require_breakout=not args.allow_unbroken,
+                        only_long=not args.include_short,
                     )
                     total_alerts += count
                 except Exception as exc:
