@@ -283,3 +283,104 @@ def compute_pattern_geometry(
         }
 
     return None
+
+
+def _count_distinct_touches(touch_indices: List[int], min_sep: int = 3) -> List[int]:
+    """Group adjacent candle touches into distinct pivot touches separated by at least `min_sep` bars."""
+    if not touch_indices:
+        return []
+    sorted_t = sorted(touch_indices)
+    distinct = [sorted_t[0]]
+    for idx in sorted_t[1:]:
+        if idx - distinct[-1] >= min_sep:
+            distinct.append(idx)
+    return distinct
+
+
+def validate_pattern_geometry(
+    prices: pd.DataFrame,
+    geom: Dict[str, object],
+    pattern_name: str,
+    start_idx: int,
+    end_idx: int,
+) -> bool:
+    """
+    Strict trader-grade geometric filter to eliminate short, single-touch,
+    mis-sloped, or non-converging garbage patterns.
+    """
+    width = end_idx - start_idx + 1
+    kind = geom["kind"]
+    mean_price = float(prices["c"].iloc[start_idx : end_idx + 1].mean())
+    if mean_price <= 0:
+        return False
+
+    # 1. Minimum duration gate (no 7-candle "daily wedges"!)
+    min_bars = 14 if kind == "flag" else 18
+    if width < min_bars:
+        return False
+
+    # 2. Envelope (Triangles & Wedges) strict touch + slope + convergence check
+    if kind == "envelope":
+        u_touches = _count_distinct_touches(geom.get("upper_touches", []), min_sep=3)
+        l_touches = _count_distinct_touches(geom.get("lower_touches", []), min_sep=3)
+        if len(u_touches) < 2 or len(l_touches) < 2:
+            return False
+
+        # Touches should span across the pattern, not clump in one corner
+        if (u_touches[-1] - u_touches[0]) < width * 0.25:
+            return False
+        if (l_touches[-1] - l_touches[0]) < width * 0.25:
+            return False
+
+        u_m, u_b = geom["upper"]
+        l_m, l_b = geom["lower"]
+        u_slope_pct = u_m / mean_price
+        l_slope_pct = l_m / mean_price
+
+        # Height must actually converge (narrow by at least 20%)
+        h_start = (u_m * start_idx + u_b) - (l_m * start_idx + l_b)
+        h_end = (u_m * end_idx + u_b) - (l_m * end_idx + l_b)
+        if h_start <= 0 or h_end <= 0 or h_end > h_start * 0.82:
+            return False
+
+        # Verify slopes match the exact textbook pattern definition
+        if pattern_name == "SYMMETRICAL_TRIANGLE":
+            if not (u_slope_pct < -0.0005 and l_slope_pct > 0.0005):
+                return False
+        elif pattern_name == "ASCENDING_TRIANGLE":
+            if not (abs(u_slope_pct) <= 0.0025 and l_slope_pct > 0.0005):
+                return False
+        elif pattern_name == "DESCENDING_TRIANGLE":
+            if not (u_slope_pct < -0.0005 and abs(l_slope_pct) <= 0.0025):
+                return False
+        elif pattern_name == "FALLING_WEDGE":
+            if not (u_slope_pct < -0.0005 and l_slope_pct < -0.0001 and u_m < l_m * 1.15):
+                return False
+        elif pattern_name == "RISING_WEDGE":
+            if not (u_slope_pct > 0.0001 and l_slope_pct > 0.0005 and l_m > u_m * 1.15):
+                return False
+
+        # Store cleaned distinct touches for crisp chart markers
+        geom["upper_touches"] = u_touches
+        geom["lower_touches"] = l_touches
+        return True
+
+    # 3. Channels: require at least 2 distinct touches on both upper and lower bands
+    if kind == "channel":
+        u_touches = _count_distinct_touches(geom.get("upper_touches", []), min_sep=3)
+        l_touches = _count_distinct_touches(geom.get("lower_touches", []), min_sep=3)
+        if len(u_touches) < 2 or len(l_touches) < 2:
+            return False
+        if (u_touches[-1] - u_touches[0]) < width * 0.25 or (l_touches[-1] - l_touches[0]) < width * 0.25:
+            return False
+        geom["upper_touches"] = u_touches
+        geom["lower_touches"] = l_touches
+        return True
+
+    # 4. Flags: consolidation must be at least 5 bars
+    if kind == "flag":
+        if (end_idx - geom["flag_start"]) < 5:
+            return False
+        return True
+
+    return True

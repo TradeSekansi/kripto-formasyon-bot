@@ -329,7 +329,7 @@ def render_pattern_chart(
     fig.text(
         0.04,
         0.922,
-        f"Yön: {direction}   •   Güncel Fiyat: {_format_price(last_close)}   •   {status_text}",
+        f"Güncel Fiyat: {_format_price(last_close)}   •   {status_text}",
         fontsize=9.5,
         color=accent,
         fontweight="bold",

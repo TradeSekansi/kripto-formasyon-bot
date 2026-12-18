@@ -19,7 +19,7 @@ from enhanced_patterns import EnhancedPatternDetector
 from pattern_detector import PatternDetector
 from state_store import AlertStateStore
 from telegram_notifier import TelegramNotifier, build_alert_caption
-from trendline_engine import compute_pattern_geometry
+from trendline_engine import compute_pattern_geometry, validate_pattern_geometry
 
 STABLECOIN_PAIRS = {
     "USDCUSDT",
@@ -63,7 +63,7 @@ def analyze_breakout_volume(prices: pd.DataFrame, candle_idx: int) -> Tuple[floa
     return ratio, comment
 
 
-def _was_recently_below(prices: pd.DataFrame, line_fn, check_idx: int, lookback: int = 4) -> bool:
+def _was_recently_below(prices: pd.DataFrame, line_fn, check_idx: int, lookback: int = 2) -> bool:
     """Ensure breakout is fresh: at least one of the prior `lookback` closed candles was at/below the line."""
     start = max(0, check_idx - lookback)
     for idx in range(start, check_idx):
@@ -98,6 +98,8 @@ def check_pattern_breakout(
     geom = compute_pattern_geometry(prices, max_min, pattern_name, start_idx, end_idx)
     if geom is None:
         return False, "", None
+    if not validate_pattern_geometry(prices, geom, pattern_name, start_idx, end_idx):
+        return False, "", None
 
     check_idx = len(prices) - 2  # Last closed candle
     closed_price = float(prices["c"].iloc[check_idx])
@@ -112,7 +114,7 @@ def check_pattern_breakout(
         if expected == "up":
             if (
                 closed_price > level * (1 + buffer_pct)
-                and closed_price <= level * 1.12
+                and closed_price <= level * 1.08
                 and live_price > level
                 and _was_recently_below(prices, lambda i: float(m * i + b_int), check_idx)
             ):
@@ -142,7 +144,7 @@ def check_pattern_breakout(
         if expected in ("up", "both"):
             if (
                 closed_price > upper_level * (1 + buffer_pct)
-                and closed_price <= upper_level * 1.12
+                and closed_price <= upper_level * 1.08
                 and live_price > upper_level
                 and _was_recently_below(prices, lambda i: float(u_m * i + u_b), check_idx)
             ):
@@ -156,7 +158,7 @@ def check_pattern_breakout(
         rim = float(geom["rim"])
         if (
             closed_price > rim * (1 + buffer_pct)
-            and closed_price <= rim * 1.12
+            and closed_price <= rim * 1.08
             and live_price > rim
             and _was_recently_below(prices, lambda i: rim, check_idx)
         ):
@@ -303,9 +305,11 @@ def scan_symbol_timeframe(
         )
         if is_broken and level_txt:
             vol_ratio, vol_comment = analyze_breakout_volume(prices, total_len - 2)
-            lines = [
-                ln for ln in caption.splitlines() if not ln.startswith("• <b>Durum:</b>")
-            ]
+            lines = []
+            for ln in caption.splitlines():
+                if ln.startswith("• <b>Durum:</b>") or ln.startswith("• <b>Yön:</b>"):
+                    continue
+                lines.append(ln)
             lines.append(
                 f"• <b>Kırılım:</b> ✅ {breakout_label} (Seviye: <code>{level_txt}</code>)"
             )
@@ -374,8 +378,8 @@ def main():
     parser.add_argument(
         "--recent-bars",
         type=int,
-        default=int(os.getenv("RECENT_BARS", "8")),
-        help="Son kaç mum içinde biten formasyonlar bildirilsin (varsayılan: 8)",
+        default=int(os.getenv("RECENT_BARS", "3")),
+        help="Son kaç mum içinde biten formasyonlar bildirilsin (varsayılan: 3)",
     )
     parser.add_argument(
         "--interval-sec",
