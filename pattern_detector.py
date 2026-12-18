@@ -17,7 +17,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import requests
-from scipy.signal import argrelextrema
+from scipy.signal import argrelextrema, savgol_filter
 
 warnings.filterwarnings("ignore")
 
@@ -96,7 +96,12 @@ class PatternDetector:
             smoothing: Window for moving average smoothing
             window_range: Range for finding local extrema
         """
-        smooth_prices = prices["c"].rolling(window=smoothing).mean().dropna()
+        if len(prices) >= 11:
+            wl = min(len(prices) if len(prices) % 2 == 1 else len(prices) - 1, max(5, smoothing * 2 + 1))
+            sg = savgol_filter(prices["c"].values.astype(float), window_length=wl, polyorder=2)
+            smooth_prices = pd.Series(sg, index=prices.index)
+        else:
+            smooth_prices = prices["c"].rolling(window=smoothing).mean().dropna()
         local_max = argrelextrema(smooth_prices.values, np.greater)[0]
         local_min = argrelextrema(smooth_prices.values, np.less)[0]
 

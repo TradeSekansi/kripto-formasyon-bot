@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """
-TradingView-style dark-theme candlestick chart renderer with automatic pattern overlays.
-Draws the pattern geometry extended to the latest candle so Telegram alerts show the
-current live state of each detected pattern.
+TradingView-style dark-theme candlestick chart renderer with tangent (non-cutting)
+pattern overlays powered by trendline_engine.py.
 """
 
 import os
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.dates as mdates
 from matplotlib.patches import Rectangle
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+
+from trendline_engine import compute_pattern_geometry
 
 PATTERN_META = {
     "IHS": ("Ters Omuz Baş Omuz (IHS)", "YÜKSELİŞ", "#00d084"),
@@ -61,9 +61,7 @@ def _draw_candlesticks(ax, df: pd.DataFrame, x_positions: np.ndarray):
     for idx, x in enumerate(x_positions):
         o, h, l, c = opens[idx], highs[idx], lows[idx], closes[idx]
         color = up_color if c >= o else down_color
-        # Wick
         ax.vlines(x, l, h, color=color, linewidth=1.0, zorder=2)
-        # Body
         body_low = min(o, c)
         body_height = max(abs(c - o), (h - l) * 0.04 if h > l else 1e-8)
         rect = Rectangle(
@@ -88,25 +86,24 @@ def _draw_pattern_overlay(
     view_start: int,
     accent: str,
 ):
-    """
-    Draw pattern-specific lines (trendlines, necklines, channels, swing points)
-    and extend key trigger lines to the latest candle.
-    """
+    """Draw exact tangent pattern geometry extended to the latest candle."""
     last_idx = len(prices) - 1
     rel_start = start_idx - view_start
     rel_end = end_idx - view_start
     rel_last = last_idx - view_start
 
-    # Shaded pattern formation zone
-    ax.axvspan(rel_start, rel_end, color=accent, alpha=0.08, zorder=1)
+    # Shaded formation zone
+    ax.axvspan(rel_start, rel_end, color=accent, alpha=0.07, zorder=1)
 
-    # Extract local extrema inside the pattern window
-    seg = max_min[(max_min.index >= start_idx) & (max_min.index <= end_idx)]
-    seg_x = seg.index.values - view_start
-    seg_y = seg.values
+    geom = compute_pattern_geometry(prices, max_min, pattern_name, start_idx, end_idx)
+    if geom is None:
+        return
 
-    # 1. Extrema-based reversal patterns: HS, IHS, DB, DT
-    if pattern_name in ("HS", "IHS", "DB", "DT") and len(seg) >= 3:
+    kind = geom["kind"]
+
+    if kind == "reversal":
+        seg_x = geom["seg_x"] - view_start
+        seg_y = geom["seg_y"]
         ax.plot(
             seg_x,
             seg_y,
@@ -119,152 +116,116 @@ def _draw_pattern_overlay(
             zorder=5,
             label="Formasyon Yapısı",
         )
-        # Neckline from points b and d (indices 1 and 3) when 5 points exist
-        if len(seg) >= 5:
-            x_neck = np.array([seg_x[1], seg_x[3]], dtype=float)
-            y_neck = np.array([seg_y[1], seg_y[3]], dtype=float)
-            if x_neck[1] != x_neck[0]:
-                m, b_int = np.polyfit(x_neck, y_neck, 1)
-                x_ext = np.array([seg_x[0], rel_last], dtype=float)
-                ax.plot(
-                    x_ext,
-                    m * x_ext + b_int,
-                    color="#fbbf24",
-                    linestyle="--",
-                    linewidth=1.8,
-                    zorder=5,
-                    label="Boyun / Destek-Direnç Çizgisi",
-                )
+        m, b_int = geom["neckline"]
+        x_glob = np.array([geom["seg_x"][0], last_idx], dtype=float)
+        ax.plot(
+            x_glob - view_start,
+            m * x_glob + b_int,
+            color="#fbbf24",
+            linestyle="--",
+            linewidth=1.9,
+            zorder=5,
+            label="Boyun / Kırılım Çizgisi",
+        )
         return
 
-    # 2. Triangles & Wedges: upper resistance & lower support trendlines extended to last candle
-    if pattern_name in (
-        "ASCENDING_TRIANGLE",
-        "DESCENDING_TRIANGLE",
-        "SYMMETRICAL_TRIANGLE",
-        "RISING_WEDGE",
-        "FALLING_WEDGE",
-    ):
-        pat_df = prices.iloc[start_idx : end_idx + 1]
-        if len(pat_df) >= 4:
-            x_pat = np.arange(rel_start, rel_end + 1, dtype=float)
-            # Rolling local highs/lows for clean envelope lines
-            win = max(2, min(4, len(pat_df) // 3))
-            roll_h = pat_df["h"].rolling(win, center=True, min_periods=1).max().values
-            roll_l = pat_df["l"].rolling(win, center=True, min_periods=1).min().values
+    if kind in ("envelope", "channel"):
+        u_m, u_b = geom["upper"]
+        l_m, l_b = geom["lower"]
+        x_glob = np.array([start_idx, last_idx], dtype=float)
 
-            mh, bh = np.polyfit(x_pat, roll_h, 1)
-            ml, bl = np.polyfit(x_pat, roll_l, 1)
+        ax.plot(
+            x_glob - view_start,
+            u_m * x_glob + u_b,
+            color=accent,
+            linewidth=2.2,
+            zorder=5,
+            label="Üst Direnç (Teğet)",
+        )
+        ax.plot(
+            x_glob - view_start,
+            l_m * x_glob + l_b,
+            color="#fbbf24" if kind == "envelope" else accent,
+            linewidth=2.2,
+            zorder=5,
+            label="Alt Destek (Teğet)",
+        )
 
-            x_ext = np.array([rel_start, rel_last], dtype=float)
-            ax.plot(
-                x_ext,
-                mh * x_ext + bh,
-                color=accent,
-                linewidth=2.2,
-                linestyle="-",
-                zorder=5,
-                label="Üst Trend Çizgisi",
+        # Mark real pivot touches directly on candle highs/lows
+        u_t = geom.get("upper_touches", [])
+        l_t = geom.get("lower_touches", [])
+        if u_t:
+            ax.scatter(
+                [i - view_start for i in u_t],
+                [float(prices["h"].iloc[i]) for i in u_t],
+                color="#f8fafc",
+                edgecolors=accent,
+                linewidths=1.5,
+                s=36,
+                zorder=6,
+                label="Pivot Temasları",
             )
-            ax.plot(
-                x_ext,
-                ml * x_ext + bl,
-                color=accent,
-                linewidth=2.2,
-                linestyle="-",
-                zorder=5,
-                label="Alt Trend Çizgisi",
-            )
-            if len(seg) >= 2:
-                ax.scatter(
-                    seg_x,
-                    seg_y,
-                    color="#fbbf24",
-                    s=40,
-                    zorder=6,
-                    label="Ekstremum Noktaları",
-                )
-        return
-
-    # 3. Channels: parallel upper and lower bounds extended to last candle
-    if pattern_name in ("ASCENDING_CHANNEL", "DESCENDING_CHANNEL", "HORIZONTAL_CHANNEL"):
-        pat_df = prices.iloc[start_idx : end_idx + 1]
-        if len(pat_df) >= 4:
-            x_pat = np.arange(rel_start, rel_end + 1, dtype=float)
-            mh, bh = np.polyfit(x_pat, pat_df["h"].values, 1)
-            ml, bl = np.polyfit(x_pat, pat_df["l"].values, 1)
-            avg_m = (mh + ml) / 2.0
-            upper_offset = np.max(pat_df["h"].values - avg_m * x_pat)
-            lower_offset = np.min(pat_df["l"].values - avg_m * x_pat)
-
-            x_ext = np.array([rel_start, rel_last], dtype=float)
-            ax.plot(
-                x_ext,
-                avg_m * x_ext + upper_offset,
-                color=accent,
-                linewidth=2.1,
-                zorder=5,
-                label="Üst Kanal Bandı",
-            )
-            ax.plot(
-                x_ext,
-                avg_m * x_ext + lower_offset,
-                color=accent,
-                linewidth=2.1,
-                zorder=5,
-                label="Alt Kanal Bandı",
+        if l_t:
+            ax.scatter(
+                [i - view_start for i in l_t],
+                [float(prices["l"].iloc[i]) for i in l_t],
+                color="#f8fafc",
+                edgecolors="#fbbf24",
+                linewidths=1.5,
+                s=36,
+                zorder=6,
             )
         return
 
-    # 4. Flags: flagpole + consolidation channel
-    if pattern_name in ("BULL_FLAG", "BEAR_FLAG"):
-        split_idx = min(start_idx + 10, end_idx)
-        pole_df = prices.iloc[start_idx : split_idx + 1]
-        flag_df = prices.iloc[split_idx : end_idx + 1]
-
-        if len(pole_df) >= 2:
-            ax.plot(
-                [rel_start, split_idx - view_start],
-                [pole_df["c"].iloc[0], pole_df["c"].iloc[-1]],
-                color="#fbbf24",
-                linewidth=2.5,
-                zorder=5,
-                label="Bayrak Direği",
-            )
-        if len(flag_df) >= 3:
-            xf = np.arange(split_idx - view_start, rel_end + 1, dtype=float)
-            mf, _ = np.polyfit(xf, flag_df["c"].values, 1)
-            up_b = np.max(flag_df["h"].values - mf * xf)
-            lo_b = np.min(flag_df["l"].values - mf * xf)
-            x_ext = np.array([split_idx - view_start, rel_last], dtype=float)
-            ax.plot(x_ext, mf * x_ext + up_b, color=accent, linewidth=2.0, zorder=5, label="Bayrak Kanalı")
-            ax.plot(x_ext, mf * x_ext + lo_b, color=accent, linewidth=2.0, zorder=5)
+    if kind == "flag":
+        px0, px1 = geom["pole_x"]
+        py0, py1 = geom["pole_y"]
+        ax.plot(
+            [px0 - view_start, px1 - view_start],
+            [py0, py1],
+            color="#fbbf24",
+            linewidth=2.5,
+            zorder=5,
+            label="Bayrak Direği",
+        )
+        u_m, u_b = geom["upper"]
+        l_m, l_b = geom["lower"]
+        x_glob = np.array([geom["flag_start"], last_idx], dtype=float)
+        ax.plot(
+            x_glob - view_start,
+            u_m * x_glob + u_b,
+            color=accent,
+            linewidth=2.1,
+            zorder=5,
+            label="Bayrak Kanalı (Teğet)",
+        )
+        ax.plot(
+            x_glob - view_start,
+            l_m * x_glob + l_b,
+            color=accent,
+            linewidth=2.1,
+            zorder=5,
+        )
         return
 
-    # 5. Cup and Handle: rim resistance + cup curve
-    if pattern_name == "CUP_AND_HANDLE":
-        cup_end = min(start_idx + 30, end_idx)
-        cup_df = prices.iloc[start_idx : cup_end + 1]
-        if len(cup_df) >= 6:
-            rim = max(cup_df.iloc[:5]["h"].max(), cup_df.iloc[-5:]["h"].max())
-            ax.hlines(
-                rim,
-                rel_start,
-                rel_last,
-                colors="#fbbf24",
-                linestyles="--",
-                linewidth=1.8,
-                zorder=5,
-                label="Kırılım Direnci (Rim)",
-            )
-            xc = np.arange(rel_start, cup_end - view_start + 1, dtype=float)
-            poly = np.poly1d(np.polyfit(xc, cup_df["l"].values, 2))
-            ax.plot(xc, poly(xc), color=accent, linewidth=2.2, zorder=5, label="Fincan Eğrisi")
-        return
-
-    # Fallback: connect extrema or close prices
-    if len(seg) >= 2:
-        ax.plot(seg_x, seg_y, color=accent, linewidth=2.2, marker="o", zorder=5)
+    if kind == "cup":
+        cup_start = geom["cup_start"]
+        cup_end = geom["cup_end"]
+        rim = geom["rim"]
+        ax.hlines(
+            rim,
+            cup_start - view_start,
+            rel_last,
+            colors="#fbbf24",
+            linestyles="--",
+            linewidth=1.9,
+            zorder=5,
+            label="Kırılım Direnci (Rim)",
+        )
+        cup_df = prices.iloc[cup_start : cup_end + 1]
+        xc = np.arange(cup_start - view_start, cup_end - view_start + 1, dtype=float)
+        poly = np.poly1d(np.polyfit(xc, cup_df["l"].values, 2))
+        ax.plot(xc, poly(xc), color=accent, linewidth=2.2, zorder=5, label="Fincan Eğrisi")
 
 
 def render_pattern_chart(
@@ -277,10 +238,11 @@ def render_pattern_chart(
     end_idx: int,
     output_path: str,
     lookback_padding: int = 25,
+    breakout_text: str = "",
 ) -> str:
     """
-    Generate a high-clarity dark-theme candlestick + volume PNG chart showing the
-    detected pattern and its latest live state up to the most recent candle.
+    Generate a clean dark-theme candlestick PNG chart (no volume subplot)
+    showing the tangent pattern lines extended to the latest candle.
     """
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
 
@@ -291,7 +253,6 @@ def render_pattern_chart(
 
     tr_label, direction, accent = get_pattern_meta(pattern_name)
     last_close = float(prices["c"].iloc[-1])
-    last_time = prices.index[-1]
     bars_since_end = (total_len - 1) - end_idx
 
     fig, ax_price = plt.subplots(figsize=(12.8, 7.2), dpi=140, facecolor="#0b1220")
@@ -301,10 +262,8 @@ def render_pattern_chart(
     for spine in ax_price.spines.values():
         spine.set_color("#334155")
 
-    # Candlesticks
     _draw_candlesticks(ax_price, view_df, x_pos)
 
-    # Pattern overlay extended to latest candle
     _draw_pattern_overlay(
         ax=ax_price,
         prices=prices,
@@ -316,7 +275,7 @@ def render_pattern_chart(
         accent=accent,
     )
 
-    # Current live price horizontal line & right-side badge
+    # Current live price line & right-side badge
     ax_price.axhline(
         last_close, color="#38bdf8", linestyle=":", linewidth=1.3, alpha=0.9, zorder=4
     )
@@ -334,29 +293,29 @@ def render_pattern_chart(
         zorder=7,
     )
 
-    # Highlight latest candle vertically
     ax_price.axvline(
         len(view_df) - 1, color="#64748b", linestyle="--", linewidth=0.9, alpha=0.5, zorder=1
     )
 
-    # X-axis formatted timestamps directly on price chart
     n_ticks = min(8, len(view_df))
     tick_idx = np.linspace(0, len(view_df) - 1, n_ticks, dtype=int)
     tick_labels = [
-        view_df.index[i].strftime("%d.%m %H:%M") if interval != "1d" else view_df.index[i].strftime("%d.%m.%Y")
+        view_df.index[i].strftime("%d.%m %H:%M")
+        if interval != "1d"
+        else view_df.index[i].strftime("%d.%m.%Y")
         for i in tick_idx
     ]
     ax_price.set_xticks(tick_idx)
     ax_price.set_xticklabels(tick_labels, color="#cbd5e1", fontsize=8.5)
 
-    # Price axis on right side (TradingView convention)
     ax_price.yaxis.tick_right()
     ax_price.yaxis.set_label_position("right")
     ax_price.set_xlim(-1.5, len(view_df) + max(10, int(len(view_df) * 0.16)))
 
-    # Header title & subtitle
     status_text = (
-        "Son Mumda Aktif" if bars_since_end == 0 else f"Son {bars_since_end} Mum Önce Tamamlandı"
+        breakout_text
+        if breakout_text
+        else ("Son Mumda Aktif" if bars_since_end == 0 else f"Son {bars_since_end} Mum Önce Tamamlandı")
     )
     fig.suptitle(
         f"{symbol}  •  {interval.upper()}  |  {tr_label}",
@@ -370,7 +329,7 @@ def render_pattern_chart(
     fig.text(
         0.04,
         0.922,
-        f"Yön: {direction}   •   Güncel Fiyat: {_format_price(last_close)}   •   Durum: {status_text}",
+        f"Yön: {direction}   •   Güncel Fiyat: {_format_price(last_close)}   •   {status_text}",
         fontsize=9.5,
         color=accent,
         fontweight="bold",
