@@ -17,7 +17,7 @@ on:
       recent_bars:
         description: "Son kaç mum içinde biten formasyonlar bildirilsin"
         required: false
-        default: "8"
+        default: "3"
 
 concurrency:
   group: crypto-pattern-scanner
@@ -57,7 +57,7 @@ jobs:
           SYMBOLS: ${{ github.event.inputs.symbols || vars.SYMBOLS || '' }}
           TIMEFRAMES: ${{ github.event.inputs.timeframes || vars.TIMEFRAMES || '1d' }}
           RECENT_BARS: ${{ github.event.inputs.recent_bars || vars.RECENT_BARS || '8' }}
-          CANDLE_LIMIT: ${{ vars.CANDLE_LIMIT || '300' }}
+          CANDLE_LIMIT: ${{ vars.CANDLE_LIMIT || '1000' }}
           ENABLED_PATTERNS: ${{ vars.ENABLED_PATTERNS || '' }}
           STATE_DB_PATH: alerts_state.db
           CHARTS_DIR: charts
