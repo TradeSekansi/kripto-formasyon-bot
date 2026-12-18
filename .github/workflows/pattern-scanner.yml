@@ -1,1 +1,71 @@
+name: Kripto Formasyon Tarayıcı (Telegram Bot)
 
+on:
+  schedule:
+    # Her saat başı (mum kapanışından 5 dk sonra) 4h ve 1d taraması yapar
+    - cron: "5 * * * *"
+  workflow_dispatch:
+    inputs:
+      symbols:
+        description: "Pariteler (boş bırakılırsa varsayılan liste kullanılır)"
+        required: false
+        default: ""
+      timeframes:
+        description: "Zaman dilimleri (örn. 4h,1d)"
+        required: false
+        default: ""
+      recent_bars:
+        description: "Son kaç mum içinde biten formasyonlar bildirilsin"
+        required: false
+        default: "8"
+
+concurrency:
+  group: crypto-pattern-scanner
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Bağımlılıkları yükle
+        run: pip install -r requirements.txt
+
+      - name: Önceki bildirim geçmişini geri yükle (tekrar önleme)
+        uses: actions/cache/restore@v4
+        with:
+          path: alerts_state.db
+          key: alerts-state-${{ github.run_id }}
+          restore-keys: |
+            alerts-state-
+
+      - name: Formasyonları tara ve Telegram'a bildir
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || vars.TELEGRAM_CHAT_ID || '' }}
+          TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID || vars.TELEGRAM_THREAD_ID || '' }}
+          SYMBOLS: ${{ github.event.inputs.symbols || vars.SYMBOLS || 'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,AVAXUSDT' }}
+          TIMEFRAMES: ${{ github.event.inputs.timeframes || vars.TIMEFRAMES || '4h,1d' }}
+          RECENT_BARS: ${{ github.event.inputs.recent_bars || vars.RECENT_BARS || '8' }}
+          CANDLE_LIMIT: ${{ vars.CANDLE_LIMIT || '300' }}
+          ENABLED_PATTERNS: ${{ vars.ENABLED_PATTERNS || '' }}
+          STATE_DB_PATH: alerts_state.db
+          CHARTS_DIR: charts
+        run: python bot_scanner.py --once
+
+      - name: Bildirim geçmişini kaydet
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: alerts_state.db
+          key: alerts-state-${{ github.run_id }}
