@@ -1,495 +1,141 @@
 #!/usr/bin/env python3
-"""
-Automated Crypto Chart Pattern Scanner & Telegram Alert Bot.
-Uses tangent (non-cutting) trendline geometry from trendline_engine.py so
-breakout confirmation and drawn chart lines match 1-to-1.
-"""
+"""TradeSekansı — one scheduled Binance Spot scan. No orders."""
+import argparse, concurrent.futures, os, re, sys, time
+from pathlib import Path
+from formasyon.model import Config,INTERVAL_MS,utc
+from formasyon.binance import Binance
+from formasyon.engine import scan
+from formasyon.io import State,event_dict,write_json
+from formasyon.telegram import Telegram,caption
 
-import argparse
-from datetime import datetime, timezone
-import os
-import time
-from typing import Dict, List, Optional, Tuple
-
-from dotenv import load_dotenv
-import pandas as pd
-
-from chart_drawer import render_pattern_chart
-from enhanced_patterns import EnhancedPatternDetector
-from pattern_detector import PatternDetector
-from state_store import AlertStateStore
-from telegram_notifier import TelegramNotifier, build_alert_caption
-from trendline_engine import compute_pattern_geometry, validate_pattern_geometry
-
-STABLECOIN_PAIRS = {
-    "USDCUSDT",
-    "FDUSDUSDT",
-    "TUSDUSDT",
-    "USDEUSDT",
-    "USDSUSDT",
-    "USD1USDT",
-    "EURUSDT",
-    "EURIUSDT",
-    "RLUSDUSDT",
-    "XUSDUSDT",
-    "BFUSDUSDT",
-    "RWUSDUSDT",
-}
-
-
-def analyze_breakout_volume(prices: pd.DataFrame, candle_idx: int) -> Tuple[float, str]:
-    """
-    Compare breakout candle volume against the 20-day simple moving average volume
-    and return (ratio, Turkish interpretation string).
-    """
-    if "v" not in prices.columns or candle_idx < 1:
-        return 1.0, "Veri yok"
-    win_start = max(0, candle_idx - 20)
-    hist_vols = prices["v"].iloc[win_start:candle_idx].astype(float)
-    avg_vol = float(hist_vols.mean()) if len(hist_vols) > 0 else 0.0
-    curr_vol = float(prices["v"].iloc[candle_idx])
-    if avg_vol <= 0:
-        return 1.0, "Normal (20G ortalama hesaplanamadı)"
-
-    ratio = curr_vol / avg_vol
-    if ratio >= 2.0:
-        comment = "🔥 Çok Güçlü (20G ortalamanın 2 katından fazla, yüksek hacimli kırılım)"
-    elif ratio >= 1.3:
-        comment = "✅ Güçlü (20G ortalamanın belirgin üzerinde, teyitli kırılım)"
-    elif ratio >= 0.9:
-        comment = "🟡 Normal (20G ortalama civarı, retest/devam izlenebilir)"
-    else:
-        comment = "⚠️ Zayıf (20G ortalamanın altında, sahte kırılım riski var)"
-    return ratio, comment
-
-
-def _was_recently_below(prices: pd.DataFrame, line_fn, check_idx: int, lookback: int = 2) -> bool:
-    """Ensure breakout is fresh: at least one of the prior `lookback` closed candles was at/below the line."""
-    start = max(0, check_idx - lookback)
-    for idx in range(start, check_idx):
-        if float(prices["c"].iloc[idx]) <= line_fn(idx) * 1.002:
-            return True
-    return False
-
-
-def _format_level(price: float) -> str:
-    if price >= 1000:
-        return f"{price:,.2f}"
-    if price >= 1:
-        return f"{price:,.4f}"
-    return f"{price:,.6f}"
-
-
-def check_pattern_breakout(
-    prices: pd.DataFrame,
-    max_min: pd.Series,
-    pattern_name: str,
-    start_idx: int,
-    end_idx: int,
-    buffer_pct: float = 0.001,
-) -> Tuple[bool, str, Optional[float]]:
-    """
-    Confirm whether a real candle-close breakout has occurred beyond the exact
-    tangent trendline / neckline / channel / rim computed by trendline_engine.py.
-    """
-    if len(prices) < 5:
-        return False, "", None
-
-    geom = compute_pattern_geometry(prices, max_min, pattern_name, start_idx, end_idx)
-    if geom is None:
-        return False, "", None
-    if not validate_pattern_geometry(prices, geom, pattern_name, start_idx, end_idx):
-        return False, "", None
-
-    check_idx = len(prices) - 2  # Last closed candle
-    closed_price = float(prices["c"].iloc[check_idx])
-    live_price = float(prices["c"].iloc[-1])
-
-    kind = geom["kind"]
-    expected = geom["expected"]
-
-    if kind == "reversal":
-        m, b_int = geom["neckline"]
-        level = float(m * check_idx + b_int)
-        if expected == "up":
-            if (
-                closed_price > level * (1 + buffer_pct)
-                and closed_price <= level * 1.08
-                and live_price > level
-                and _was_recently_below(prices, lambda i: float(m * i + b_int), check_idx)
-            ):
-                return True, "Yukarı Kırılım Onaylandı", level
-        else:
-            if closed_price < level * (1 - buffer_pct) and live_price < level:
-                return True, "Aşağı Kırılım Onaylandı", level
-        return False, "", level
-
-    if kind in ("envelope", "channel", "flag"):
-        u_m, u_b = geom["upper"]
-        l_m, l_b = geom["lower"]
-        upper_level = float(u_m * check_idx + u_b)
-        lower_level = float(l_m * check_idx + l_b)
-
-        up_label = (
-            "Yukarı Kanal Kırılımı"
-            if kind == "channel"
-            else ("Yukarı Bayrak Kırılımı" if kind == "flag" else "Yukarı Kırılım Onaylandı")
-        )
-        dn_label = (
-            "Aşağı Kanal Kırılımı"
-            if kind == "channel"
-            else ("Aşağı Bayrak Kırılımı" if kind == "flag" else "Aşağı Kırılım Onaylandı")
-        )
-
-        if expected in ("up", "both"):
-            if (
-                closed_price > upper_level * (1 + buffer_pct)
-                and closed_price <= upper_level * 1.08
-                and live_price > upper_level
-                and _was_recently_below(prices, lambda i: float(u_m * i + u_b), check_idx)
-            ):
-                return True, up_label, upper_level
-        if expected in ("down", "both"):
-            if closed_price < lower_level * (1 - buffer_pct) and live_price < lower_level:
-                return True, dn_label, lower_level
-        return False, "", upper_level if expected == "up" else lower_level
-
-    if kind == "cup":
-        rim = float(geom["rim"])
-        if (
-            closed_price > rim * (1 + buffer_pct)
-            and closed_price <= rim * 1.08
-            and live_price > rim
-            and _was_recently_below(prices, lambda i: rim, check_idx)
-        ):
-            return True, "Yukarı Kırılım Onaylandı", rim
-        return False, "", rim
-
-    return False, "", None
-
-
-def filter_fresh_patterns(
-    all_patterns: Dict[str, List[Tuple[int, int]]],
-    total_candles: int,
-    recent_bars: int = 8,
-    enabled_patterns: Optional[List[str]] = None,
-) -> List[Tuple[str, int, int]]:
-    """Keep only patterns whose completion index falls within the last `recent_bars` candles."""
-    min_end_idx = max(0, total_candles - 1 - recent_bars)
-    allowed = set(p.strip().upper() for p in enabled_patterns) if enabled_patterns else None
-
-    fresh: List[Tuple[str, int, int]] = []
-    for pattern_name, occurrences in all_patterns.items():
-        if allowed and pattern_name.upper() not in allowed:
-            continue
-        recent_occ = [(int(s), int(e)) for s, e in occurrences if int(e) >= min_end_idx]
-        if recent_occ:
-            best_start, best_end = max(recent_occ, key=lambda x: (x[1], x[0]))
-            fresh.append((pattern_name, best_start, best_end))
-
-    return fresh
-
-
-def load_symbols_from_file(filepath: str = "binance_spot_usdt.txt") -> List[str]:
-    """Load TradingView/Binance watchlist symbols (e.g. BINANCE:BTCUSDT) from a text file."""
-    if not os.path.exists(filepath):
-        return []
-    with open(filepath, "r", encoding="utf-8") as f:
-        raw = f.read()
-    seen = set()
-    symbols: List[str] = []
-    for item in raw.replace("\n", ",").split(","):
-        sym = item.strip().split(":")[-1].strip().upper()
-        if not sym or not sym.isascii() or not sym.isalnum():
-            continue
-        if sym in STABLECOIN_PAIRS or sym in seen:
-            continue
-        seen.add(sym)
-        symbols.append(sym)
-    return symbols
-
-
-def scan_symbol_timeframe(
-    symbol: str,
-    interval: str,
-    candle_limit: int,
-    recent_bars: int,
-    charts_dir: str,
-    state_store: AlertStateStore,
-    notifier: Optional[TelegramNotifier],
-    enabled_patterns: Optional[List[str]] = None,
-    dry_run: bool = False,
-    require_breakout: bool = True,
-    only_long: bool = True,
-    smoothing: int = 3,
-    window_range: int = 3,
-) -> int:
-    """Scan a single symbol + interval, confirm tangent breakout, render chart, and notify Telegram."""
-    detector = PatternDetector(symbol=symbol, interval=interval)
-    enhanced = EnhancedPatternDetector()
-
-    klines = detector.get_data(limit=candle_limit)
-    if klines is None or len(klines) < 40:
-        return 0
-
-    prices: pd.DataFrame = detector.binance_to_df(klines)
-    max_min = detector.get_max_min(prices, smoothing=smoothing, window_range=window_range)
-
-    basic_patterns = detector.find_patterns(max_min)
-    enhanced_patterns = enhanced.detect_all_patterns(prices, max_min)
-    all_patterns = {**basic_patterns, **enhanced_patterns}
-
-    fresh_patterns = filter_fresh_patterns(
-        all_patterns=all_patterns,
-        total_candles=len(prices),
-        recent_bars=recent_bars,
-        enabled_patterns=enabled_patterns,
-    )
-
-    sent_count = 0
-    total_len = len(prices)
-    last_close = float(prices["c"].iloc[-1])
-    last_candle_str = prices.index[-1].strftime("%Y-%m-%d %H:%M")
-
-    for pattern_name, start_idx, end_idx in fresh_patterns:
-        is_broken, breakout_label, trigger_level = check_pattern_breakout(
-            prices=prices,
-            max_min=max_min,
-            pattern_name=pattern_name,
-            start_idx=start_idx,
-            end_idx=end_idx,
-        )
-        if require_breakout and not is_broken:
-            continue
-        if only_long and "Yukarı" not in breakout_label:
-            continue
-
-        start_time_str = prices.index[start_idx].strftime("%Y-%m-%d %H:%M")
-        end_time_str = prices.index[end_idx].strftime("%Y-%m-%d %H:%M")
-
-        if state_store.was_sent(symbol, interval, pattern_name, start_time_str):
-            continue
-
-        bars_since_end = (total_len - 1) - end_idx
-        safe_ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        chart_path = os.path.join(
-            charts_dir, f"{symbol}_{interval}_{pattern_name}_{safe_ts}.png"
-        )
-
-        level_txt = _format_level(trigger_level) if trigger_level is not None else ""
-        breakout_header = (
-            f"{breakout_label} (Seviye: {level_txt})" if is_broken and level_txt else ""
-        )
-
-        render_pattern_chart(
-            prices=prices,
-            max_min=max_min,
-            symbol=symbol,
-            interval=interval,
-            pattern_name=pattern_name,
-            start_idx=start_idx,
-            end_idx=end_idx,
-            output_path=chart_path,
-            breakout_text=breakout_header,
-        )
-
-        caption = build_alert_caption(
-            symbol=symbol,
-            interval=interval,
-            pattern_name=pattern_name,
-            last_price=last_close,
-            start_time=start_time_str,
-            end_time=end_time_str,
-            last_candle_time=last_candle_str,
-            bars_since_end=bars_since_end,
-        )
-        if is_broken and level_txt:
-            vol_ratio, vol_comment = analyze_breakout_volume(prices, total_len - 2)
-            lines = []
-            for ln in caption.splitlines():
-                if ln.startswith("• <b>Durum:</b>") or ln.startswith("• <b>Yön:</b>"):
-                    continue
-                lines.append(ln)
-            lines.append(
-                f"• <b>Kırılım:</b> ✅ {breakout_label} (Seviye: <code>{level_txt}</code>)"
-            )
-            lines.append(
-                f"• <b>Hacim (20G Ort.):</b> <code>{vol_ratio:.2f}x</code> — {vol_comment}"
-            )
-            caption = "\n".join(lines)
-
-        if dry_run:
-            print(f"[DRY-RUN] {symbol} {interval} | {pattern_name} ({breakout_label}) -> {chart_path}")
-            sent_count += 1
-        else:
-            if notifier is None or not notifier.is_configured():
-                raise ValueError(
-                    "Telegram gönderimi için TELEGRAM_BOT_TOKEN ve TELEGRAM_CHAT_ID tanımlı olmalıdır."
-                )
-            notifier.send_pattern_photo(image_path=chart_path, caption=caption)
-            time.sleep(1.2)
-            state_store.mark_sent(
-                symbol=symbol,
-                interval=interval,
-                pattern_name=pattern_name,
-                start_time=start_time_str,
-                end_time=end_time_str,
-            )
-            print(f"[SENT] {symbol} {interval} | {pattern_name} ({breakout_label}) -> Telegram")
-            sent_count += 1
-
-    return sent_count
-
-
-def _parse_csv_env(name: str, default: str) -> List[str]:
-    raw = os.getenv(name, default)
-    return [item.strip() for item in raw.split(",") if item.strip()]
-
+def csv(x): return list(dict.fromkeys(s.strip() for s in (x or "").split(",") if s.strip()))
+def env(name,default): return os.getenv(name,default).strip() or default
+def cli():
+    p=argparse.ArgumentParser(description="TradeSekansı Kripto Formasyon Botu v2.2.1")
+    p.add_argument("--symbols",default=env("SYMBOLS",""),help="Boş: aktif Spot USDT pariteleri")
+    p.add_argument("--timeframes",default=env("TIMEFRAMES","1d"))
+    p.add_argument("--min-quote",type=float,default=float(env("MIN_QUOTE_USDT","1000000")))
+    p.add_argument("--limit",type=int,default=int(env("CANDLE_LIMIT","360")))
+    p.add_argument("--workers",type=int,default=int(env("WORKERS","6")))
+    p.add_argument("--catchup",type=int,default=int(env("CATCHUP_BARS","5")))
+    p.add_argument("--alerts",default=env("ALERT_STAGES","NEAR,BREAK,RETEST"),help="NEAR,BREAK,WEAK,EXTENDED,RETEST,FAILED")
+    p.add_argument("--side",choices=["long","both"],default=env("SIDE","long"))
+    p.add_argument("--wick-tolerance",type=float,default=float(env("WICK_TOLERANCE_ATR","0")),help="0: fitil kesişimi yok; en fazla 0.12 ATR")
+    p.add_argument("--max-alerts",type=int,default=int(env("MAX_ALERTS","50")))
+    p.add_argument("--state",default=env("STATE_DB","state/alerts_v2.sqlite"))
+    p.add_argument("--output",default=env("OUTPUT_DIR","output"))
+    p.add_argument("--test-telegram",action="store_true")
+    p.add_argument("--dry-run",action="store_true",help="Piyasayı tarar; Telegram ve DB değişmez")
+    p.add_argument("--once",action="store_true",help="Uyumluluk amacıyla; zaten tek tur")
+    return p.parse_args()
 
 def main():
-    load_dotenv()
-
-    parser = argparse.ArgumentParser(
-        description="Binance kripto formasyon tarayıcı ve Telegram grafik bildirim botu"
-    )
-    parser.add_argument(
-        "--once",
-        action="store_true",
-        help="Tek seferlik tarama yap ve çık (cron / GitHub Actions için ideal)",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Telegram'a göndermeden grafikleri charts/ klasörüne kaydet",
-    )
-    parser.add_argument(
-        "--test-telegram",
-        action="store_true",
-        help="Telegram Bot Token ve Chat ID bağlantısını test et",
-    )
-    parser.add_argument(
-        "--symbols",
-        help="Virgülle ayrılmış parite listesi (örn. BTCUSDT,ETHUSDT)",
-    )
-    parser.add_argument(
-        "--timeframes",
-        help="Virgülle ayrılmış zaman dilimleri (örn. 1d)",
-    )
-    parser.add_argument(
-        "--recent-bars",
-        type=int,
-        default=int(os.getenv("RECENT_BARS", "3")),
-        help="Son kaç mum içinde biten formasyonlar bildirilsin (varsayılan: 3)",
-    )
-    parser.add_argument(
-        "--interval-sec",
-        type=int,
-        default=int(os.getenv("SCAN_INTERVAL_SEC", "300")),
-        help="Sürekli modda tarama aralığı (saniye, varsayılan: 300)",
-    )
-    parser.add_argument(
-        "--allow-unbroken",
-        action="store_true",
-        help="Kırılım teyidi olmadan da formasyonları bildir (varsayılan: sadece kırılım olanlar)",
-    )
-    parser.add_argument(
-        "--include-short",
-        action="store_true",
-        help="Short (aşağı kırılım) sinyallerini de dahil et (varsayılan: sadece long)",
-    )
-    args = parser.parse_args()
-
-    bot_token = (
-        os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-        or "8842296572:AAHk3sgvOxO43LxVRnD9O6zutYmPAlpEsrU"
-    )
-    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip() or "-1003848979233"
-    thread_id = os.getenv("TELEGRAM_THREAD_ID", "").strip() or "1069"
-    notifier = TelegramNotifier(
-        bot_token=bot_token, chat_id=chat_id, message_thread_id=thread_id
-    )
-
-    if args.test_telegram:
-        bot_info = notifier.test_connection()
-        print(f"Bot doğrulandı: @{bot_info.get('username')}")
-        notifier.send_message(
-            "✅ <b>Kripto Formasyon Botu bağlandı!</b>\nTeğet trend çizgili kırılım onaylı yeni formasyonlar grafik görüntüsüyle birlikte buraya bildirilecektir."
-        )
-        print("Test mesajı Telegram'a gönderildi.")
-        return
-
-    symbols_file = os.getenv("SYMBOLS_FILE", "binance_spot_usdt.txt")
-    env_symbols = [s.upper() for s in _parse_csv_env("SYMBOLS", "")]
-    if args.symbols:
-        symbols = [
-            s.strip().split(":")[-1].strip().upper()
-            for s in args.symbols.split(",")
-            if s.strip()
-        ]
-    elif env_symbols:
-        symbols = [s.split(":")[-1].strip() for s in env_symbols]
-    else:
-        file_symbols = load_symbols_from_file(symbols_file)
-        symbols = (
-            file_symbols
-            if file_symbols
-            else ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "AVAXUSDT"]
-        )
-
-    timeframes = (
-        [t.strip() for t in args.timeframes.split(",") if t.strip()]
-        if args.timeframes
-        else _parse_csv_env("TIMEFRAMES", "1d")
-    )
-    enabled_patterns_raw = os.getenv("ENABLED_PATTERNS", "").strip()
-    enabled_patterns = (
-        [p.strip().upper() for p in enabled_patterns_raw.split(",") if p.strip()]
-        if enabled_patterns_raw
-        else None
-    )
-    candle_limit = int(os.getenv("CANDLE_LIMIT", "500"))
-    charts_dir = os.getenv("CHARTS_DIR", "charts")
-    state_db = os.getenv("STATE_DB_PATH", "alerts_state.db")
-
-    state_store = AlertStateStore(db_path=state_db)
-    os.makedirs(charts_dir, exist_ok=True)
-
-    print(
-        f"Tarama başlatılıyor | Parite sayısı: {len(symbols)} | "
-        f"Zaman dilimleri: {', '.join(timeframes)} | Sadece kırılım: {not args.allow_unbroken} | Sadece LONG: {not args.include_short}"
-    )
-
-    while True:
-        cycle_start = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        print(f"\n--- Tarama Turu: {cycle_start} ---")
-        total_alerts = 0
-
-        for symbol in symbols:
-            for tf in timeframes:
+    a=cli()
+    if a.test_telegram:
+        Telegram.from_env().message("✅ TradeSekansı Formasyon Botu v2.2.1 bağlantı testi.")
+        print("Telegram test mesajı kabul edildi.")
+        return 0
+    tfs=csv(a.timeframes)
+    symbols=[s.upper().split(":")[-1] for s in csv(a.symbols)]
+    stages=set(csv(a.alerts)); allowed={"NEAR","BREAK","WEAK","EXTENDED","RETEST","FAILED"}
+    if not tfs or any(t not in INTERVAL_MS for t in tfs): raise ValueError("unsupported timeframe")
+    if any(not re.fullmatch(r"[A-Z0-9]{4,25}",s) for s in symbols): raise ValueError("invalid symbol")
+    if not stages or not stages<=allowed: raise ValueError("invalid alert stages")
+    if not (0<=a.min_quote<float("inf") and 280<=a.limit<=1000 and 1<=a.workers<=12 and 1<=a.catchup<=20 and 1<=a.max_alerts<=200 and 0<=a.wick_tolerance<=.12):
+        raise ValueError("configuration out of bounds")
+    tg=None if a.dry_run else Telegram.from_env() # fail before any market scan if credentials missing
+    cfg=Config(side=a.side,penetration_atr=a.wick_tolerance); api=Binance()
+    start=time.monotonic(); cutoff=api.server_time()
+    universe,umeta=api.universe(a.min_quote,symbols or None)
+    output=Path(a.output); output.mkdir(parents=True,exist_ok=True)
+    stat={"cutoff_utc":utc(cutoff),"geometry_wick_tolerance_atr":cfg.penetration_atr,"universe":umeta,"symbols":len(universe),
+          "timeframes":tfs,"requested":len(universe)*len(tfs),"success":0,"failed":0,
+          "insufficient":0,"events":0,"eligible":0,"sent":0,"duplicates":0,
+          "deferred":0,"correlated":0,"send_errors":0,"history_truncated":0,"dry_run":a.dry_run,"errors":[]}
+    rows=[]; groups={}; failed_keys=set()
+    if not universe:
+        write_json(output/"summary.json",stat); print("Uygun aktif parite yok. Ayarları kontrol edin."); return 1
+    state=None if a.dry_run else State(a.state)
+    def worker(s,tf):
+        b=api.bars(s,tf,a.limit,cutoff)
+        if len(b)<60: return b,None
+        return b,scan(b,cfg)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=a.workers) as pool:
+            futures={pool.submit(worker,s,tf):(s,tf) for s in universe for tf in tfs}
+            for f in concurrent.futures.as_completed(futures):
+                s,tf=futures[f]
                 try:
-                    count = scan_symbol_timeframe(
-                        symbol=symbol,
-                        interval=tf,
-                        candle_limit=candle_limit,
-                        recent_bars=args.recent_bars,
-                        charts_dir=charts_dir,
-                        state_store=state_store,
-                        notifier=notifier,
-                        enabled_patterns=enabled_patterns,
-                        dry_run=args.dry_run,
-                        require_breakout=not args.allow_unbroken,
-                        only_long=not args.include_short,
-                    )
-                    total_alerts += count
-                except Exception as exc:
-                    print(f"[HATA] {symbol} ({tf}): {exc}")
-                time.sleep(0.1)
-
-        print(f"Tur tamamlandı. Gönderilen/üretilen yeni bildirim: {total_alerts}")
-        if args.once:
-            break
-        time.sleep(max(15, args.interval_sec))
-
-
-if __name__ == "__main__":
-    main()
+                    b,events=f.result()
+                    if events is None:
+                        stat["insufficient"]+=1; continue
+                    stat["success"]+=1
+                    old=state.cursor(s,tf) if state else None
+                    # Bounded catch-up. First scan only latest fully closed bar.
+                    earliest=int(b.t[max(0,len(b)-a.catchup)])
+                    threshold=int(b.t[-1])-1 if old is None else max(old,earliest-1)
+                    # Persist the starting cursor before delivery: a failed or deferred first
+                    # alert can then be caught on the next scheduled run.
+                    if state and old is None: state.advance(s,tf,b.t[-2])
+                    if old is not None and old+INTERVAL_MS[tf]<earliest:
+                        stat["history_truncated"]+=1
+                    fresh=[e for e in events if int(b.t[e.i])>threshold]
+                    stat["events"]+=len(fresh)
+                    groups[(s,tf)]=(b,fresh)
+                    for e in fresh:
+                        row=event_dict(s,tf,e,b); row["delivery"]="not_selected"
+                        rows.append((row,e,b))
+                        if e.stage in stages:
+                            stat["eligible"]+=1; row["delivery"]="pending"
+                except Exception as e:
+                    stat["failed"]+=1; stat["errors"].append({"symbol":s,"tf":tf,"error":str(e)[:160]})
+                done=stat["success"]+stat["failed"]+stat["insufficient"]
+                if done%50==0 or done==stat["requested"]: print(f"Taranan: {done}/{stat['requested']} | hata: {stat['failed']}",flush=True)
+        # Chronological delivery with quality used only to order simultaneous alerts.
+        rows.sort(key=lambda x:(int(x[2].t[x[1].i]),-x[1].pattern.quality,x[0]["symbol"],x[0]["timeframe"]))
+        from formasyon.chart import draw
+        budget=a.max_alerts if not a.dry_run else min(a.max_alerts,10)
+        used=0; similar={}
+        for row,e,b in rows:
+            if row["delivery"]!="pending": continue
+            s,tf=row["symbol"],row["timeframe"]
+            if state and state.contains(s,tf,e,b):
+                stat["duplicates"]+=1; row["delivery"]="duplicate";
+                group=(s,tf,e.direction,e.stage,int(b.t[e.i]))
+                similar.setdefault(group,[]).append((e.level,e.atr)); continue
+            # Secondary delivery safeguard; merged alternative shapes are already in JSON.
+            group=(s,tf,e.direction,e.stage,int(b.t[e.i]))
+            if any(abs(level-e.level)<=.35*max(ref,e.atr) for level,ref in similar.get(group,[])):
+                row["delivery"]="correlated"; stat["correlated"]+=1; continue
+            if used>=budget:
+                stat["deferred"]+=1; row["delivery"]="deferred"; failed_keys.add((s,tf)); continue
+            used+=1
+            path=output/"charts"/f"{s}_{tf}_{e.pattern.kind}_{e.stage}_{e.direction}_{int(b.t[e.i])}.png"
+            try:
+                draw(path,s,tf,e,b); row["chart"]=str(path.relative_to(output))
+                if tg:
+                    tg.photo(path,caption(s,tf,e,b))
+                    state.mark(s,tf,e,b); stat["sent"]+=1; row["delivery"]="sent"
+                    time.sleep(1.1)
+                else: row["delivery"]="dry_run"
+                similar.setdefault(group,[]).append((e.level,e.atr))
+            except Exception as ex:
+                failed_keys.add((s,tf)); stat["send_errors"]+=1; row["delivery"]="error"
+                # Telegram deliberately does not expose request URLs or response body.
+                stat["errors"].append({"symbol":s,"tf":tf,"error":type(ex).__name__})
+        if state:
+            for (s,tf),(b,_) in groups.items():
+                if (s,tf) not in failed_keys: state.advance(s,tf,b.t[-1])
+        stat["seconds"]=round(time.monotonic()-start,2)
+        write_json(output/"events.json",[row for row,_,_ in rows])
+        write_json(output/"summary.json",stat)
+        print(f"Tamamlandı: {stat['success']}/{stat['requested']} | hata {stat['failed']} | olay {stat['events']} | gönderilen {stat['sent']} | ertelenen {stat['deferred']} | {stat['seconds']} sn")
+        if stat["failed"] or stat["send_errors"] or not stat["success"]: return 1
+        return 0
+    finally:
+        if state: state.close()
+if __name__=="__main__":
+    try: sys.exit(main())
+    except Exception as e:
+        print(f"Tarama durdu: {type(e).__name__}: {str(e)[:160]}",file=sys.stderr)
+        sys.exit(1)

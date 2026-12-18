@@ -1,29 +1,28 @@
-name: Telegram Bağlantısını Test Et
-
+name: Telegram V2.2.1 grafik testi (ayrı dal)
 on:
   workflow_dispatch:
-
+  push:
+    branches: ['telegram-v221-test']
+permissions:
+  contents: read
 jobs:
-  test-telegram:
+  test:
+    if: github.ref == 'refs/heads/telegram-v221-test'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-
+    timeout-minutes: 10
     steps:
-      - name: Depoyu indir
-        uses: actions/checkout@v4
-
-      - name: Python kur
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
         with:
-          python-version: "3.11"
-          cache: "pip"
-
-      - name: Bağımlılıkları yükle
-        run: pip install -r requirements.txt
-
-      - name: Telegram test mesajı gönder
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: 49 çevrimdışı test
+        run: python -m unittest discover -s tests -q
+      - name: Tek Telegram fotoğraf test mesajı
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || vars.TELEGRAM_CHAT_ID || '' }}
           TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID || vars.TELEGRAM_THREAD_ID || '' }}
-        run: python bot_scanner.py --test-telegram
+        run: PYTHONPATH=.:tests python examples/telegram_live_test.py
