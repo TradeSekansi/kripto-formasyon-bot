@@ -1,0 +1,81 @@
+name: Kripto Formasyon v2 (Telegram)
+on:
+  workflow_dispatch:
+    inputs:
+      symbols:
+        description: 'Boş: tüm uygun Spot USDT, örnek BTCUSDT,ETHUSDT'
+        required: false
+        default: ''
+      timeframes:
+        description: 'Boş: Variables TIMEFRAMES veya 1d'
+        required: false
+        default: ''
+      dry_run:
+        description: 'Telegram göndermeden tarama ve grafik'
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: formasyon-v2-scan
+  cancel-in-progress: false
+jobs:
+  scan:
+    if: github.ref != 'refs/heads/telegram-v221-test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Çevrimdışı testler
+        run: python -m unittest discover -s tests -q
+      - name: Bildirim durumunu geri yükle
+        if: github.event_name == 'schedule' || !inputs.dry_run
+        uses: actions/cache/restore@v4
+        with:
+          path: state/alerts_v2.sqlite
+          key: formasyon-v2-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            formasyon-v2-state-
+      - name: Tarama
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
+          SYMBOLS: ${{ inputs.symbols || vars.SYMBOLS || '' }}
+          TIMEFRAMES: ${{ inputs.timeframes || vars.TIMEFRAMES || '1d' }}
+          MIN_QUOTE_USDT: ${{ vars.MIN_QUOTE_USDT || '1000000' }}
+          CANDLE_LIMIT: ${{ vars.CANDLE_LIMIT || '360' }}
+          WORKERS: ${{ vars.WORKERS || '6' }}
+          CATCHUP_BARS: ${{ vars.CATCHUP_BARS || '5' }}
+          SIDE: ${{ vars.SIDE || 'long' }}
+          WICK_TOLERANCE_ATR: ${{ vars.WICK_TOLERANCE_ATR || '0' }}
+          ALERT_STAGES: ${{ vars.ALERT_STAGES || 'NEAR,BREAK,RETEST' }}
+          MAX_ALERTS: ${{ vars.MAX_ALERTS || '50' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python bot_scanner.py --dry-run
+          else
+            python bot_scanner.py
+          fi
+      - name: Bildirim durumunu kaydet
+        if: always() && (github.event_name == 'schedule' || !inputs.dry_run) && hashFiles('state/alerts_v2.sqlite') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: state/alerts_v2.sqlite
+          key: formasyon-v2-state-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Tarama raporu
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: formasyon-v2-rapor-${{ github.run_id }}
+          path: output/
+          if-no-files-found: warn
+          retention-days: 7
