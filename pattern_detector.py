@@ -149,7 +149,7 @@ class PatternDetector:
             window = max_min.iloc[i - 5 : i]
 
             # Pattern must play out in less than 100 candles
-            if window.index[-1] - window.index[0] > 100:
+            if window.index[-1] - window.index[0] > 250:
                 continue
 
             a, b, c, d, e = window.iloc[0:5]

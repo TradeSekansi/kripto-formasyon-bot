@@ -37,6 +37,41 @@ STABLECOIN_PAIRS = {
 }
 
 
+def analyze_breakout_volume(prices: pd.DataFrame, candle_idx: int) -> Tuple[float, str]:
+    """
+    Compare breakout candle volume against the 20-day simple moving average volume
+    and return (ratio, Turkish interpretation string).
+    """
+    if "v" not in prices.columns or candle_idx < 1:
+        return 1.0, "Veri yok"
+    win_start = max(0, candle_idx - 20)
+    hist_vols = prices["v"].iloc[win_start:candle_idx].astype(float)
+    avg_vol = float(hist_vols.mean()) if len(hist_vols) > 0 else 0.0
+    curr_vol = float(prices["v"].iloc[candle_idx])
+    if avg_vol <= 0:
+        return 1.0, "Normal (20G ortalama hesaplanamadı)"
+
+    ratio = curr_vol / avg_vol
+    if ratio >= 2.0:
+        comment = "🔥 Çok Güçlü (20G ortalamanın 2 katından fazla, yüksek hacimli kırılım)"
+    elif ratio >= 1.3:
+        comment = "✅ Güçlü (20G ortalamanın belirgin üzerinde, teyitli kırılım)"
+    elif ratio >= 0.9:
+        comment = "🟡 Normal (20G ortalama civarı, retest/devam izlenebilir)"
+    else:
+        comment = "⚠️ Zayıf (20G ortalamanın altında, sahte kırılım riski var)"
+    return ratio, comment
+
+
+def _was_recently_below(prices: pd.DataFrame, line_fn, check_idx: int, lookback: int = 4) -> bool:
+    """Ensure breakout is fresh: at least one of the prior `lookback` closed candles was at/below the line."""
+    start = max(0, check_idx - lookback)
+    for idx in range(start, check_idx):
+        if float(prices["c"].iloc[idx]) <= line_fn(idx) * 1.002:
+            return True
+    return False
+
+
 def _format_level(price: float) -> str:
     if price >= 1000:
         return f"{price:,.2f}"
@@ -75,7 +110,12 @@ def check_pattern_breakout(
         m, b_int = geom["neckline"]
         level = float(m * check_idx + b_int)
         if expected == "up":
-            if closed_price > level * (1 + buffer_pct) and live_price > level:
+            if (
+                closed_price > level * (1 + buffer_pct)
+                and closed_price <= level * 1.12
+                and live_price > level
+                and _was_recently_below(prices, lambda i: float(m * i + b_int), check_idx)
+            ):
                 return True, "Yukarı Kırılım Onaylandı", level
         else:
             if closed_price < level * (1 - buffer_pct) and live_price < level:
@@ -100,7 +140,12 @@ def check_pattern_breakout(
         )
 
         if expected in ("up", "both"):
-            if closed_price > upper_level * (1 + buffer_pct) and live_price > upper_level:
+            if (
+                closed_price > upper_level * (1 + buffer_pct)
+                and closed_price <= upper_level * 1.12
+                and live_price > upper_level
+                and _was_recently_below(prices, lambda i: float(u_m * i + u_b), check_idx)
+            ):
                 return True, up_label, upper_level
         if expected in ("down", "both"):
             if closed_price < lower_level * (1 - buffer_pct) and live_price < lower_level:
@@ -109,7 +154,12 @@ def check_pattern_breakout(
 
     if kind == "cup":
         rim = float(geom["rim"])
-        if closed_price > rim * (1 + buffer_pct) and live_price > rim:
+        if (
+            closed_price > rim * (1 + buffer_pct)
+            and closed_price <= rim * 1.12
+            and live_price > rim
+            and _was_recently_below(prices, lambda i: rim, check_idx)
+        ):
             return True, "Yukarı Kırılım Onaylandı", rim
         return False, "", rim
 
@@ -252,11 +302,15 @@ def scan_symbol_timeframe(
             bars_since_end=bars_since_end,
         )
         if is_broken and level_txt:
+            vol_ratio, vol_comment = analyze_breakout_volume(prices, total_len - 2)
             lines = [
                 ln for ln in caption.splitlines() if not ln.startswith("• <b>Durum:</b>")
             ]
             lines.append(
                 f"• <b>Kırılım:</b> ✅ {breakout_label} (Seviye: <code>{level_txt}</code>)"
+            )
+            lines.append(
+                f"• <b>Hacim (20G Ort.):</b> <code>{vol_ratio:.2f}x</code> — {vol_comment}"
             )
             caption = "\n".join(lines)
 
@@ -389,7 +443,7 @@ def main():
         if enabled_patterns_raw
         else None
     )
-    candle_limit = int(os.getenv("CANDLE_LIMIT", "300"))
+    candle_limit = int(os.getenv("CANDLE_LIMIT", "500"))
     charts_dir = os.getenv("CHARTS_DIR", "charts")
     state_db = os.getenv("STATE_DB_PATH", "alerts_state.db")
 

@@ -47,7 +47,7 @@ class EnhancedPatternDetector:
         for i in range(4, len(max_min) + 1):
             window = max_min.iloc[i - 4 : i]
 
-            if window.index[-1] - window.index[0] > 50:
+            if window.index[-1] - window.index[0] > 180:
                 continue
 
             highs = []
@@ -95,7 +95,7 @@ class EnhancedPatternDetector:
         for i in range(5, len(max_min) + 1):
             window = max_min.iloc[i - 5 : i]
 
-            if window.index[-1] - window.index[0] > 60:
+            if window.index[-1] - window.index[0] > 180:
                 continue
 
             values = window.values.astype(float)
@@ -169,8 +169,13 @@ class EnhancedPatternDetector:
     def detect_channel_patterns(self, prices):
         """Detect channel patterns (ascending, descending, horizontal) with normalized slopes."""
         patterns = defaultdict(list)
-        window_size = 20
+        for window_size in (20, 45, 90):
+            if len(prices) < window_size + 2:
+                continue
+            self._scan_channel_window(prices, window_size, patterns)
+        return {k: _deduplicate_occurrences(v, min_gap=8) for k, v in patterns.items()}
 
+    def _scan_channel_window(self, prices, window_size, patterns):
         for i in range(window_size, len(prices) + 1):
             window = prices.iloc[i - window_size : i]
             mean_price = window["c"].mean()
@@ -202,36 +207,41 @@ class EnhancedPatternDetector:
                 else:
                     patterns["HORIZONTAL_CHANNEL"].append((int(i - window_size), int(i - 1)))
 
-        return {k: _deduplicate_occurrences(v, min_gap=8) for k, v in patterns.items()}
-
     def detect_cup_and_handle(self, prices, max_min):
         """Detect cup and handle pattern (bullish)."""
         patterns = defaultdict(list)
 
-        for i in range(30, len(prices) - 5):
-            cup_window = prices.iloc[i - 30 : i]
+        for cup_len in (30, 60, 120):
+            if len(prices) < cup_len + 8:
+                continue
+            self._scan_cup_window(prices, cup_len, patterns)
+        return {k: _deduplicate_occurrences(v, min_gap=10) for k, v in patterns.items()}
+
+    def _scan_cup_window(self, prices, cup_len, patterns):
+        edge = max(5, cup_len // 6)
+        handle_max = max(10, cup_len // 4)
+        for i in range(cup_len, len(prices) - 5):
+            cup_window = prices.iloc[i - cup_len : i]
 
             mid_point = len(cup_window) // 2
-            left_high = cup_window.iloc[:5]["c"].max()
-            right_high = cup_window.iloc[-5:]["c"].max()
-            bottom = cup_window.iloc[mid_point - 5 : mid_point + 5]["c"].min()
+            left_high = cup_window.iloc[:edge]["c"].max()
+            right_high = cup_window.iloc[-edge:]["c"].max()
+            bottom = cup_window.iloc[max(0, mid_point - edge) : min(len(cup_window), mid_point + edge)]["c"].min()
 
             if left_high <= 0:
                 continue
 
-            if abs(left_high - right_high) < left_high * 0.05:
+            if abs(left_high - right_high) < left_high * 0.06:
                 if bottom < left_high * 0.88:
-                    handle = prices.iloc[i : min(i + 10, len(prices))]
+                    handle = prices.iloc[i : min(i + handle_max, len(prices))]
                     if len(handle) > 5:
                         handle_high = handle["c"].max()
                         handle_low = handle["c"].min()
 
-                        if handle_low > right_high * 0.94 and handle_high < right_high * 1.02:
+                        if handle_low > right_high * 0.92 and handle_high < right_high * 1.03:
                             patterns["CUP_AND_HANDLE"].append(
-                                (int(i - 30), int(i + len(handle) - 1))
+                                (int(i - cup_len), int(i + len(handle) - 1))
                             )
-
-        return {k: _deduplicate_occurrences(v, min_gap=10) for k, v in patterns.items()}
 
     def detect_all_patterns(self, prices, max_min):
         """Detect all enhanced patterns."""
