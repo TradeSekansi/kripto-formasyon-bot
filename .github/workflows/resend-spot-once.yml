@@ -1,0 +1,47 @@
+name: Spot 1000 tek seferlik tekrar
+on:
+  push:
+    branches: [spot-resend-20261219-d83c18e]
+permissions:
+  contents: read
+jobs:
+  resend:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: d83c18e038c3059bec08443959a54883a85f3521
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Spot grafiklerini yeniden gönder
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
+          WICK_TOLERANCE_ATR: ${{ vars.WICK_TOLERANCE_ATR || '0' }}
+        run: |
+          python -u - --market spot --timeframes 1d --limit 2000 --state "$RUNNER_TEMP/resend.sqlite" --max-alerts 200 <<'PY'
+          import bot_scanner as bot
+          assert bot.Config().max_span == 1000
+          original = bot.caption
+          def replay(s,tf,e,b):
+              return f"🔁 Tekrar · {e.pattern.end-e.pattern.start} mum · Spot\n" + original(s,tf,e,b)
+          bot.caption = replay
+          raise SystemExit(bot.main())
+          PY
+      - name: Gönderim raporu
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          from datetime import datetime as dt
+          for row in json.load(open('output/events.json')):
+              if row['delivery']=='sent':
+                  span=(dt.fromisoformat(row['pattern_end'])-dt.fromisoformat(row['pattern_start'])).days
+                  print("DELIVERED",row['symbol'],row['stage'],span,row['event_close_utc'])
+          PY
