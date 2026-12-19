@@ -2,7 +2,7 @@
 
 Binance Spot USDT paritelerini tarayan, yalnızca **kapanmış mumlarla** çalışması tasarlanan Python botu. Telegram'a formasyon grafiği ve olay açıklaması gönderir. Borsada emir vermez, API anahtarı istemez.
 
-Otomatik tarama Spot USDT içindir. Her çalışmada aktif liste yeniden alınır. Hacim alt sınırı yoktur. Veri sağlayıcıya en son kapanan mumun bitiş saati gönderilir. 60 mumdan kısa geçmişler ayrı raporlanır. İlk taramada yalnız son kapanış bildirilir.
+Otomatik tarama Spot USDT içindir. Her çalışmada aktif liste yeniden alınır. Hacim alt sınırı yoktur. Veri sağlayıcıya en son kapanan mumun bitiş saati gönderilir. En fazla 2.000 kapalı mum iki sayfada okunur. Uzun yapılar için 12, 36 ve 72 mumluk ek pivot onayları kullanılır. Bayrak sıkışması 5–35 mumla sınırlıdır. 60 mumdan kısa geçmişler ayrı raporlanır. İlk taramada yalnız son kapanış bildirilir.
 
 ## Önce güvenlik
 
@@ -53,7 +53,7 @@ VCP ve harmonik formasyonlar bilinçli olarak bu sürüme eklenmedi. Onlar için
 - Grafiklerde düz çizgi gerçek oluşum, kesik çizgi ileri uzantıdır; uzantı ilk kırılımda durur. Retest sabit kırılım seviyesini kullanır. İşaretler gerçek fitil fiyatında, yakın temaslar ayrı gösterilir. Kırılım mumunun çizgiyi kesmesi doğal olarak beklenir. İleri uzantı oluşumun parçası değildir; hatalı canlı fiyat projeksiyonu garantisi yoktur.
 - Çift dip/tepe boyun çizgisi iki oluşum **arasındaki** ekstremumdur. OBO/TOBO iki boyun pivotundan hesaplanır. Fincan uzunluğu ve kulp gerçek pivotlarıyla saklanır. Çift tepe/dip farkı kendi derinliğinin %25’iyle de sınırlıdır. Fincan-kulp için önceki yükseliş ve iki ayrı yamaçta yuvarlak dip kontrolü vardır; keskin V kabul edilmez.
 - Formasyonun doğuş tarihi pivot onay tarihidir. Kırılım için **en erken bir sonraki kapanış** geçerlidir. Onaylanmamış formasyonların geçmiş kırılımları geriye dönük sinyal olmaz.
-- 180 mumluk formasyon üst sınırı, 32 mumluk aktif izleme yaşı, 12 mumluk retest süresi. Parametreler deneysel, kârlılık için optimize edilmemiştir.
+- 1.000 mumluk ilk ve son pivot arası üst sınır, 32 mumluk aktif izleme yaşı, 12 mumluk retest süresi. Parametreler deneysel, kârlılık için optimize edilmemiştir.
 
 ### Bildirim görünümü
 

@@ -26,12 +26,12 @@ def draw(path,symbol,tf,e,b):
             a.grid(color="#263449",alpha=.65,linewidth=.65)
             for sp in a.spines.values(): sp.set_color("#253449")
             a.yaxis.tick_right()
-        ax.add_collection(LineCollection([[(i,b.l[i]),(i,b.h[i])] for i in x],colors=colors,linewidths=.9))
+        ax.add_collection(LineCollection([[(i,b.l[i]),(i,b.h[i])] for i in x],colors=colors,linewidths=.35 if len(x)>500 else .9))
         bodies=[]
         for i in x:
             a,bod=sorted((b.o[i],b.c[i])); bod=max(bod,a+(b.h[i]-b.l[i])*.025,e.price*1e-10+a)
             bodies.append([(i-.32,a),(i+.32,a),(i+.32,bod),(i-.32,bod)])
-        ax.add_collection(PolyCollection(bodies,facecolors=colors,edgecolors=colors,linewidths=.45))
+        ax.add_collection(PolyCollection(bodies,facecolors=colors,edgecolors=colors,linewidths=0 if len(x)>500 else .45))
         formation_start=p.anchors[1] if p.kind.endswith("FLAG") else p.start
         ax.axvspan(formation_start,p.end,color="#6884b2",alpha=.075)
         # Frozen geometry ends at the final structural pivot. A dashed projection is
@@ -105,5 +105,5 @@ def draw(path,symbol,tf,e,b):
         fig.text(.07,.022,f"{utc(b.close_t[e.i]+1)[:16].replace('T',' ')} UTC  •  Kapanmış mumlar",color="#94a7c0",fontsize=9)
         fig.subplots_adjust(left=.07,right=.85,top=.883,bottom=.055)
         Path(path).parent.mkdir(parents=True,exist_ok=True)
-        fig.savefig(path,dpi=135,facecolor=fig.get_facecolor())
+        fig.savefig(path,dpi=250 if len(x)>500 else 135,facecolor=fig.get_facecolor())
     finally: plt.close(fig)

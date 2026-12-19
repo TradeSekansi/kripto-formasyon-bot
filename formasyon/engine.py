@@ -15,12 +15,19 @@ def atr_series(b, n):
 
 def confirmed_pivots(b, cfg):
     """Each pivot first becomes available at index i + right. No endpoint extrapolation."""
-    for i in range(cfg.pivot_left,len(b)-cfg.pivot_right):
-        lo=i-cfg.pivot_left; hi=i+cfg.pivot_right+1
-        high=b.h[i] > max(b.h[lo:i]) and b.h[i] >= max(b.h[i+1:hi])
-        low=b.l[i] < min(b.l[lo:i]) and b.l[i] <= min(b.l[i+1:hi])
-        if high != low:
-            yield Pivot(i,float(b.h[i] if high else b.l[i]),bool(high),i+cfg.pivot_right)
+    left, right = cfg.pivot_left, cfg.pivot_right
+    width = left + right + 1
+    if len(b) < width:
+        return
+    # First occurrence wins ties, matching the strict left and inclusive right tests.
+    window = np.lib.stride_tricks.sliding_window_view
+    highs = window(b.h, width).argmax(axis=1) == left
+    lows = window(b.l, width).argmin(axis=1) == left
+    for j in np.flatnonzero(highs ^ lows):
+        i = int(j) + left
+        high = bool(highs[j])
+        yield Pivot(i, float(b.h[i] if high else b.l[i]), high, i + right)
+
 
 def between(a,b):
     return Line(a.i,a.value,(b.value-a.value)/(b.i-a.i),(a.i,b.i))
@@ -250,7 +257,7 @@ def _cups(b,p,t,a,cfg):
     handle=p[-1]; out=[]
     for right in reversed(p[-5:-1]):
         if not right.high or not 4<=handle.i-right.i<=30: continue
-        earlier=[x for x in p if 20<=right.i-x.i<=120 and x.high]
+        earlier=[x for x in p if 20<=right.i-x.i and handle.i-x.i<=cfg.max_span and x.high]
         for left in earlier[-4:]:
             segment=b.l[left.i:right.i+1]; bi=left.i+int(np.argmin(segment))
             span=right.i-left.i
@@ -270,7 +277,7 @@ def _cups(b,p,t,a,cfg):
 def candidates(b,p,t,a,cfg):
     if not np.isfinite(a) or a<=0: return []
     found=_reversals(b,p,t,a,cfg)+_envelopes(b,p,t,a,cfg)+_cups(b,p,t,a,cfg)
-    return [q for q in found if _valid_at_birth(b,q,t,cfg)]
+    return [q for q in found if cfg.min_span <= q.end-q.start <= cfg.max_span and _valid_at_birth(b,q,t,cfg)]
 
 def _overlap(a,b):
     return max(0,min(a.end,b.end)-max(a.start,b.start)+1)/max(1,max(a.end-a.start+1,b.end-b.start+1))
@@ -323,8 +330,17 @@ def scan(b:Bars,cfg=Config()):
     b.validate()
     if len(b)<max(cfg.atr_len+21,cfg.min_span+cfg.pivot_right+2): return []
     atr=atr_series(b,cfg.atr_len)
-    pivot_by_time={p.confirmed:p for p in confirmed_pivots(b,cfg)}
-    piv=[]; active=[]; pending=[]; events=[]; seen=set(); emitted=[]
+    streams = {}
+    settings = [cfg]
+    for radius, floor in ((12,181), (36,366), (72,501)):
+        if cfg.max_span >= floor and len(b) > floor + radius:
+            settings.append(replace(cfg, pivot_left=radius, pivot_right=radius,
+                                    min_span=max(cfg.min_span, floor)))
+    for layer in settings:
+        history = []
+        for pivot in confirmed_pivots(b, layer):
+            streams.setdefault(pivot.confirmed, []).append((layer, history, pivot))
+    active=[]; pending=[]; events=[]; seen=set(); emitted=[]
     for t in range(1,len(b)):
         a=float(atr[t-1]) # all breakout thresholds use preceding ATR
         if not np.isfinite(a) or a<=0: continue
@@ -402,18 +418,23 @@ def scan(b:Bars,cfg=Config()):
             emitted.extend((q,d,t) for q in (p,)+ev.alternatives)
         emitted=[x for x in emitted if t-x[2]<=cfg.expiry]
         # Only now admit pivots that become known at the current close.
-        pivot=pivot_by_time.get(t)
-        if pivot is None: continue
-        changed=False
-        if not piv: piv.append(pivot); changed=True
-        elif piv[-1].high==pivot.high:
-            if (pivot.value>piv[-1].value if pivot.high else pivot.value<piv[-1].value):
-                piv[-1]=pivot; changed=True
-        elif abs(pivot.value-piv[-1].value)>=cfg.min_move_atr*a:
-            piv.append(pivot); changed=True
-        if not changed: continue
-        piv=[x for x in piv if t-x.i<=cfg.max_span+40]
-        for p in sorted(candidates(b,piv,t,float(atr[t]),cfg),key=lambda p:-p.quality):
+        if t not in streams:
+            continue
+        found = []
+        for layer, piv, pivot in streams[t]:
+            piv[:] = [q for q in piv if pivot.i - q.i <= layer.max_span]
+            if not piv:
+                piv.append(pivot)
+            elif piv[-1].high == pivot.high:
+                if (pivot.value <= piv[-1].value if pivot.high else pivot.value >= piv[-1].value):
+                    continue
+                piv[-1] = pivot
+            elif abs(pivot.value-piv[-1].value) >= layer.min_move_atr*a:
+                piv.append(pivot)
+            else:
+                continue
+            found.extend(candidates(b, piv, t, float(atr[t]), layer))
+        for p in sorted(found,key=lambda p:-p.quality):
             key=p.key(b)
             if key in seen: continue
             seen.add(key)

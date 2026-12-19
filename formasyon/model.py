@@ -24,7 +24,7 @@ class Config:
     pivot_right: int = 3
     atr_len: int = 14
     min_span: int = 12
-    max_span: int = 180
+    max_span: int = 1000
     expiry: int = 32
     touch_atr: float = 0.22
     penetration_atr: float = 0.0
@@ -39,9 +39,9 @@ class Config:
     min_move_atr: float = 0.55
     side: str = "long"
     def __post_init__(self):
-        if not (1 <= self.pivot_left <= 12 and 1 <= self.pivot_right <= 12):
-            raise ValueError("pivot_left/right 1..12")
-        if not (2 <= self.atr_len <= 60 and 6 <= self.min_span <= self.max_span <= 250):
+        if not (1 <= self.pivot_left <= 72 and 1 <= self.pivot_right <= 72):
+            raise ValueError("pivot_left/right 1..72")
+        if not (2 <= self.atr_len <= 60 and 6 <= self.min_span <= self.max_span <= 1000):
             raise ValueError("invalid ATR/span")
         if not (1 <= self.expiry <= 90 and 1 <= self.retest_wait <= 60):
             raise ValueError("invalid expiry")

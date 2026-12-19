@@ -15,7 +15,7 @@ def cli():
     p.add_argument("--symbols",default=env("SYMBOLS",""),help="Boş: aktif Spot USDT pariteleri")
     p.add_argument("--timeframes",default=env("TIMEFRAMES","1d"))
     p.add_argument("--market",choices=("spot","futures"),default="spot")
-    p.add_argument("--limit",type=int,default=int(env("CANDLE_LIMIT","1000")))
+    p.add_argument("--limit",type=int,default=int(env("CANDLE_LIMIT","2000")))
     p.add_argument("--workers",type=int,default=int(env("WORKERS","6")))
     p.add_argument("--catchup",type=int,default=int(env("CATCHUP_BARS","5")))
     p.add_argument("--alerts",default=env("ALERT_STAGES","NEAR,BREAK,RETEST"),help="NEAR,BREAK,WEAK,EXTENDED,RETEST,FAILED")
@@ -47,7 +47,7 @@ def main():
     if not tfs or any(t not in INTERVAL_MS for t in tfs): raise ValueError("unsupported timeframe")
     if any(not s.isalnum() or not s.endswith("USDT") for s in symbols): raise ValueError("invalid symbol")
     if not stages or not stages<=allowed: raise ValueError("invalid alert stages")
-    if not (280<=a.limit<=1000 and 1<=a.workers<=12 and 1<=a.catchup<=20 and 1<=a.max_alerts<=200 and 0<=a.wick_tolerance<=.12):
+    if not (280<=a.limit<=2000 and 1<=a.workers<=12 and 1<=a.catchup<=20 and 1<=a.max_alerts<=200 and 0<=a.wick_tolerance<=.12):
         raise ValueError("configuration out of bounds")
     tg=None if a.dry_run else Telegram.from_env() # fail before any market scan if credentials missing
     cfg=Config(side=a.side,penetration_atr=a.wick_tolerance); api=Binance(a.market)

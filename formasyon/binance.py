@@ -93,7 +93,21 @@ class Binance:
     def bars(self, symbol, interval, limit, as_of):
         size = INTERVAL_MS[interval]
         end = int(as_of) // size * size - 1
-        data = self.get("klines", dict(symbol=symbol, interval=interval, limit=limit, endTime=end))
+        # Read backwards from one frozen cutoff. Never overlap page boundaries.
+        data = []
+        cursor = end
+        while len(data) < limit:
+            count = min(1000, limit - len(data))
+            page = self.get("klines", dict(symbol=symbol, interval=interval,
+                                           limit=count, endTime=cursor))
+            if not isinstance(page, list) or len(page) > count:
+                raise DataError("Invalid candle page")
+            if not page:
+                break
+            data = page + data
+            if len(page) < count:
+                break
+            cursor = int(page[0][0]) - 1
         # Relistings can leave whole missing periods. Keep only a continuous suffix.
         starts = [int(row[0]) for row in data]
         offset = 0
