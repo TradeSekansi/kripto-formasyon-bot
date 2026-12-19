@@ -1,20 +1,30 @@
 #!/usr/bin/env python3
-"""TradeSekansı — one scheduled Binance Spot scan. No orders."""
+"""TradeSekansı — one scheduled Binance USDT perpetual Futures scan. No orders."""
 import argparse, concurrent.futures, os, re, sys, time
 from pathlib import Path
 from formasyon.model import Config,INTERVAL_MS,utc
-from formasyon.binance import Binance
+from formasyon.binance import FuturesBinance as Binance
 from formasyon.engine import scan
 from formasyon.io import State,event_dict,write_json
 from formasyon.telegram import Telegram,caption
 
-def csv(x): return list(dict.fromkeys(s.strip() for s in (x or "").split(",") if s.strip()))
+def csv(x): return list(dict.fromkeys(s.strip() for s in re.split(r"[,\s]+",x or "") if s.strip()))
+def watchlist(raw):
+    out=[]
+    for item in csv(raw):
+        item=item.upper()
+        if item.startswith("BINANCE:"): item=item[len("BINANCE:"):]
+        if item.endswith(".P"): item=item[:-2]
+        if not (4<len(item)<=40 and item.isalnum() and item.endswith("USDT")):
+            raise ValueError("invalid USDT perpetual symbol: "+item[:40])
+        out.append(item)
+    return list(dict.fromkeys(out))
 def env(name,default): return os.getenv(name,default).strip() or default
 def cli():
-    p=argparse.ArgumentParser(description="TradeSekansı Kripto Formasyon Botu v2.2.1")
-    p.add_argument("--symbols",default=env("SYMBOLS",""),help="Boş: aktif Spot USDT pariteleri")
+    p=argparse.ArgumentParser(description="TradeSekansı Kripto Formasyon Botu v2.2.2")
+    p.add_argument("--symbols",default=env("SYMBOLS",""),help="Boş: binance_futures_usdt.txt listesinin tamamı")
     p.add_argument("--timeframes",default=env("TIMEFRAMES","1d"))
-    p.add_argument("--min-quote",type=float,default=float(env("MIN_QUOTE_USDT","1000000")))
+    p.add_argument("--min-quote",type=float,default=float(env("MIN_QUOTE_USDT","0")))
     p.add_argument("--limit",type=int,default=int(env("CANDLE_LIMIT","360")))
     p.add_argument("--workers",type=int,default=int(env("WORKERS","6")))
     p.add_argument("--catchup",type=int,default=int(env("CATCHUP_BARS","5")))
@@ -22,7 +32,7 @@ def cli():
     p.add_argument("--side",choices=["long","both"],default=env("SIDE","long"))
     p.add_argument("--wick-tolerance",type=float,default=float(env("WICK_TOLERANCE_ATR","0")),help="0: fitil kesişimi yok; en fazla 0.12 ATR")
     p.add_argument("--max-alerts",type=int,default=int(env("MAX_ALERTS","50")))
-    p.add_argument("--state",default=env("STATE_DB","state/alerts_v2.sqlite"))
+    p.add_argument("--state",default=env("STATE_DB","state/alerts_futures_v222.sqlite"))
     p.add_argument("--output",default=env("OUTPUT_DIR","output"))
     p.add_argument("--test-telegram",action="store_true")
     p.add_argument("--dry-run",action="store_true",help="Piyasayı tarar; Telegram ve DB değişmez")
@@ -32,23 +42,24 @@ def cli():
 def main():
     a=cli()
     if a.test_telegram:
-        Telegram.from_env().message("✅ TradeSekansı Formasyon Botu v2.2.1 bağlantı testi.")
+        Telegram.from_env().message("✅ TradeSekansı Formasyon Botu v2.2.2 bağlantı testi.")
         print("Telegram test mesajı kabul edildi.")
         return 0
     tfs=csv(a.timeframes)
-    symbols=[s.upper().split(":")[-1] for s in csv(a.symbols)]
+    symbols=watchlist(a.symbols or Path(__file__).with_name("binance_futures_usdt.txt").read_text(encoding="utf-8-sig"))
+    if not symbols: raise ValueError("empty watchlist")
     stages=set(csv(a.alerts)); allowed={"NEAR","BREAK","WEAK","EXTENDED","RETEST","FAILED"}
     if not tfs or any(t not in INTERVAL_MS for t in tfs): raise ValueError("unsupported timeframe")
-    if any(not re.fullmatch(r"[A-Z0-9]{4,25}",s) for s in symbols): raise ValueError("invalid symbol")
     if not stages or not stages<=allowed: raise ValueError("invalid alert stages")
     if not (0<=a.min_quote<float("inf") and 280<=a.limit<=1000 and 1<=a.workers<=12 and 1<=a.catchup<=20 and 1<=a.max_alerts<=200 and 0<=a.wick_tolerance<=.12):
         raise ValueError("configuration out of bounds")
     tg=None if a.dry_run else Telegram.from_env() # fail before any market scan if credentials missing
     cfg=Config(side=a.side,penetration_atr=a.wick_tolerance); api=Binance()
     start=time.monotonic(); cutoff=api.server_time()
-    universe,umeta=api.universe(a.min_quote,symbols or None)
+    universe,umeta=api.universe(0,symbols)
+    print(f"Futures liste: {len(symbols)} | Aktif: {len(universe)} | Hacim filtresi: yok",flush=True)
     output=Path(a.output); output.mkdir(parents=True,exist_ok=True)
-    stat={"cutoff_utc":utc(cutoff),"geometry_wick_tolerance_atr":cfg.penetration_atr,"universe":umeta,"symbols":len(universe),
+    stat={"cutoff_utc":utc(cutoff),"geometry_wick_tolerance_atr":cfg.penetration_atr,"universe":umeta,"market":"USD-M USDT PERPETUAL","watchlist_count":len(symbols),"symbols":len(universe),
           "timeframes":tfs,"requested":len(universe)*len(tfs),"success":0,"failed":0,
           "insufficient":0,"events":0,"eligible":0,"sent":0,"duplicates":0,
           "deferred":0,"correlated":0,"send_errors":0,"history_truncated":0,"dry_run":a.dry_run,"errors":[]}
@@ -112,9 +123,9 @@ def main():
             used+=1
             path=output/"charts"/f"{s}_{tf}_{e.pattern.kind}_{e.stage}_{e.direction}_{int(b.t[e.i])}.png"
             try:
-                draw(path,s,tf,e,b); row["chart"]=str(path.relative_to(output))
+                draw(path,s+".P",tf,e,b); row["chart"]=str(path.relative_to(output))
                 if tg:
-                    tg.photo(path,caption(s,tf,e,b))
+                    tg.photo(path,caption(s+".P",tf,e,b))
                     state.mark(s,tf,e,b); stat["sent"]+=1; row["delivery"]="sent"
                     time.sleep(1.1)
                 else: row["delivery"]="dry_run"

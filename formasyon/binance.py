@@ -9,6 +9,7 @@ class DataError(Exception): pass
 class RateLimited(DataError): pass
 
 class Binance:
+    bases=BASES
     def __init__(self, timeout=12, spacing=.12):
         self.timeout=timeout; self.spacing=spacing
         self.lock=threading.Lock(); self.next_call=0.; self.pause_until=0.; self.blocked=False
@@ -32,7 +33,7 @@ class Binance:
     def get(self,path,params=None):
         query=urllib.parse.urlencode(params or {})
         last="unavailable"
-        for base in BASES:
+        for base in self.bases:
             for attempt in range(2):
                 self._wait()
                 try:
@@ -84,6 +85,39 @@ class Binance:
     def bars(self,symbol,interval,limit,as_of):
         rows=self.get("/api/v3/klines",{"symbol":symbol,"interval":interval,"limit":limit})
         return parse_klines(rows,interval,as_of)
+
+class FuturesBinance(Binance):
+    """Official USDT perpetual market data; no Spot fallback or volume exclusion."""
+    bases=("https://fapi.binance.com",)
+
+    def __init__(self, timeout=12, spacing=.20):
+        super().__init__(timeout,spacing)
+
+    def universe(self,min_quote=0,symbols=None):
+        info=self.get("/fapi/v1/exchangeInfo")
+        if not isinstance(info,dict) or not isinstance(info.get("symbols"),list):
+            raise DataError("invalid futures exchangeInfo")
+        by_symbol={x["symbol"]:x for x in info["symbols"]}
+        eligible={s for s,x in by_symbol.items()
+                  if x.get("status")=="TRADING" and x.get("contractType")=="PERPETUAL"
+                  and x.get("quoteAsset")=="USDT" and x.get("marginAsset")=="USDT"}
+        requested=set(symbols or [])
+        selected=eligible & requested if requested else eligible
+        missing=sorted(requested-by_symbol.keys())
+        inactive=sorted((requested & by_symbol.keys())-eligible)
+        return sorted(selected),{"market":"USD-M USDT PERPETUAL","watchlist":len(requested),
+                "eligible":len(eligible),"selected_before_liquidity":len(selected),
+                "liquidity_excluded":0,"rejected":sorted(missing+inactive),
+                "not_listed":missing,"inactive_or_wrong_contract":inactive}
+
+    def server_time(self):
+        return int(self.get("/fapi/v1/time")["serverTime"])
+
+    def bars(self,symbol,interval,limit,as_of):
+        rows=self.get("/fapi/v1/klines",{"symbol":symbol,"interval":interval,"limit":limit,
+                                       "endTime":int(as_of)-1})
+        return parse_klines(rows,interval,as_of)
+
 
 def parse_klines(rows,interval,as_of):
     """Binance close timestamp is inclusive; exclude any bar not fully closed at cutoff."""

@@ -1,8 +1,8 @@
-# TradeSekansı — Kripto Formasyon Botu v2.2.1
+# TradeSekansı — Kripto Formasyon Botu v2.2.2
 
-Binance Spot USDT paritelerini tarayan, yalnızca **kapanmış mumlarla** çalışması tasarlanan Python botu. Telegram'a formasyon grafiği ve olay açıklaması gönderir. Borsada emir vermez, API anahtarı istemez.
+Binance USDⓈ-M USDT perpetual vadeli sözleşmelerini tarayan, yalnızca **kapanmış mumlarla** çalışması tasarlanan Python botu. Telegram'a formasyon grafiği ve olay açıklaması gönderir. Borsada emir vermez, API anahtarı istemez.
 
-> **V2.2.1:** 49 çevrimdışı yazılım testi, 168 ideal şekil ve 5 paritede 1.550 günlük kapalı mum karşılaştırması tamamlandı. Bütün formasyonların gerçek piyasa doğruluğu kanıtlanmadı. GitHub çevrimdışı testleri ayrı deneme dalında geçti; yeni sürümün gerçek Telegram ve Binance bağlantısı henüz doğrulanmadı; strateji kârlılığı test edilmedi. İlk çalışma mutlaka deneme (dry-run) olmalı.
+> **V2.2.1:** 54 çevrimdışı yazılım testi, 168 ideal şekil ve 5 paritede 1.550 günlük kapalı mum karşılaştırması tamamlandı. Bütün formasyonların gerçek piyasa doğruluğu kanıtlanmadı. GitHub çevrimdışı testleri ayrı deneme dalında geçti; yeni sürümün gerçek Telegram ve Binance bağlantısı henüz doğrulanmadı; strateji kârlılığı test edilmedi. İlk çalışma mutlaka deneme (dry-run) olmalı.
 
 ## Önce güvenlik
 
@@ -16,7 +16,7 @@ V2.2.1 eski botun yerine ana dalda çalışacak şekilde hazırlanmıştır. İl
 2. **Secrets** bölümünde yeni `TELEGRAM_BOT_TOKEN` ve `TELEGRAM_CHAT_ID` kayıtlarını oluşturun. Konu başlıklı Telegram grubunda isteğe bağlı `TELEGRAM_THREAD_ID` girin.
 3. **Actions → Formasyon v2 çevrimdışı testler** bölümünde son çalışmanın yeşil olduğunu kontrol edin.
 4. **Actions → Telegram v2.2.1 grafik testi → Run workflow** (main). Bu, sentetik veriden oluşturulan ve TEST olarak işaretlenen tek bir grafik + şema mesajı gönderir. Gerçek piyasa sinyali değildir.
-5. **Actions → Kripto Formasyon v2.2.1 (Telegram) → Run workflow**. İlk deneme için pariteleri `BTCUSDT,ETHUSDT,SOLUSDT`, zaman dilimini `1d` bırakın ve **dry_run açık** olsun.
+5. **Actions → Kripto Formasyon Futures v2.2.2 (Telegram) → Run workflow**. İlk deneme için pariteleri `BTCUSDT,ETHUSDT,SOLUSDT`, zaman dilimini `1d` bırakın ve **dry_run açık** olsun.
 6. Çalışma bittiğinde **Artifacts** bölümündeki tarama raporunu indirin. Kapanmış mum, seviye ve grafikler birbiriyle uyuşuyorsa ikinci denemede dry_run kapatılabilir.
 7. Zamanlama varsayılan olarak her gün 00:10 UTC (Türkiye'de 03:10). GitHub Actions zamanlaması kesin saat garantisi vermez.
 
@@ -24,9 +24,8 @@ V2.2.1 eski botun yerine ana dalda çalışacak şekilde hazırlanmıştır. İl
 
 | Değişken | Varsayılan | Anlamı |
 | --- | --- | --- |
-| SYMBOLS | boş | Aktif spot USDT çiftleri, likidite filtresinden sonra |
+| symbols (manuel iş girişi) | boş | 772 sözleşmeli binance_futures_usdt.txt listesinin tamamı |
 | TIMEFRAMES | 1d | 15m,30m,1h,2h,4h,6h,8h,12h,1d |
-| MIN_QUOTE_USDT | 1000000 | Son 24 saat USDT işlem hacmi; 0 yaparsanız eşik kaldırılır |
 | WORKERS | 6 | Eşzamanlı veri istekleri |
 | CANDLE_LIMIT | 360 | Her parite için çekilen mum, 280–1000 |
 | CATCHUP_BARS | 5 | Cursor varsa kaç geçmiş mumun telafi edileceği, 1–20 |

@@ -1,11 +1,11 @@
-name: Kripto Formasyon v2.2.1 (Telegram)
+name: Kripto Formasyon Futures v2.2.2 (Telegram)
 on:
   schedule:
     - cron: '10 0 * * *'
   workflow_dispatch:
     inputs:
       symbols:
-        description: 'Boş: tüm uygun Spot USDT, örnek BTCUSDT,ETHUSDT'
+        description: 'Boş: 772 sözleşmeli Futures listesi, örnek BTCUSDT,ETHUSDT'
         required: false
         default: ''
       timeframes:
@@ -41,18 +41,17 @@ jobs:
         if: github.event_name == 'schedule' || !inputs.dry_run
         uses: actions/cache/restore@v4
         with:
-          path: state/alerts_v2.sqlite
-          key: formasyon-v2-state-${{ github.run_id }}-${{ github.run_attempt }}
+          path: state/alerts_futures_v222.sqlite
+          key: formasyon-futures-v222-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            formasyon-v2-state-
+            formasyon-futures-v222-state-
       - name: Tarama
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
-          SYMBOLS: ${{ inputs.symbols || vars.SYMBOLS || '' }}
+          SYMBOLS: ${{ inputs.symbols || '' }}
           TIMEFRAMES: ${{ inputs.timeframes || vars.TIMEFRAMES || '1d' }}
-          MIN_QUOTE_USDT: ${{ vars.MIN_QUOTE_USDT || '1000000' }}
           CANDLE_LIMIT: ${{ vars.CANDLE_LIMIT || '360' }}
           WORKERS: ${{ vars.WORKERS || '6' }}
           CATCHUP_BARS: ${{ vars.CATCHUP_BARS || '5' }}
@@ -68,11 +67,11 @@ jobs:
             python bot_scanner.py
           fi
       - name: Bildirim durumunu kaydet
-        if: always() && (github.event_name == 'schedule' || !inputs.dry_run) && hashFiles('state/alerts_v2.sqlite') != ''
+        if: always() && (github.event_name == 'schedule' || !inputs.dry_run) && hashFiles('state/alerts_futures_v222.sqlite') != ''
         uses: actions/cache/save@v4
         with:
-          path: state/alerts_v2.sqlite
-          key: formasyon-v2-state-${{ github.run_id }}-${{ github.run_attempt }}
+          path: state/alerts_futures_v222.sqlite
+          key: formasyon-futures-v222-state-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Tarama raporu
         if: always()
         uses: actions/upload-artifact@v4

@@ -17,3 +17,24 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
+
+  futures-full-list:
+    if: github.ref == 'refs/heads/futures-772-test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Tam Futures listesi — Telegram kapalı
+        run: python bot_scanner.py --dry-run --timeframes 1d
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: futures-772-dry-run
+          path: output/
+          if-no-files-found: warn
