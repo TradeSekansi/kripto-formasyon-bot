@@ -1,89 +1,103 @@
-"""Public spot market data only. No exchange credentials or trading operations."""
-import json, threading, time, urllib.request, urllib.parse, urllib.error
+"""Independent public feeds. All workers share the same request gate and candle cutoff."""
+import json
+import threading
+import time
+import urllib.request
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+
 import numpy as np
 from .model import Bars, INTERVAL_MS
 
-BASES=("https://data-api.binance.vision","https://api.binance.com","https://api1.binance.com")
-STABLE={"USDC","FDUSD","TUSD","USDE","USDS","USD1","EUR","EURI","RLUSD","XUSD","BFUSD","RWUSD","DAI","USDP","BUSD","AEUR","EURC","USTC","PYUSD","USDT"}
-class DataError(Exception): pass
-class RateLimited(DataError): pass
+
+class DataError(Exception):
+    pass
+
+
+class RateLimited(DataError):
+    pass
+
 
 class Binance:
-    def __init__(self, timeout=12, spacing=.12):
-        self.timeout=timeout; self.spacing=spacing
-        self.lock=threading.Lock(); self.next_call=0.; self.pause_until=0.; self.blocked=False
+    def __init__(self, market="spot", spacing=None):
+        self.market = market
+        self.base, interval = {
+            "spot": ("https://data-api.binance.vision/api/v3", 0.10),
+            "futures": ("https://fapi.binance.com/fapi/v1", 0.20),
+        }[market]
+        self.spacing = interval if spacing is None else spacing
+        self.gate = threading.Lock()
+        self.next_request = 0.0
+        self.stop = None
 
-    def _wait(self):
+    def acquire(self):
         while True:
-            with self.lock:
-                if self.blocked: raise RateLimited("API rate limit; scan stopped")
-                now=time.monotonic()
-                delay=max(self.next_call,self.pause_until)-now
-                if delay<=0:
-                    self.next_call=now+self.spacing
+            with self.gate:
+                if self.stop:
+                    raise self.stop[0](self.stop[1])
+                now = time.monotonic()
+                remaining = self.next_request - now
+                if remaining <= 0:
+                    self.next_request = now + self.spacing
                     return
-            time.sleep(min(delay,1))
+            time.sleep(remaining)
 
-    def _pause(self, seconds, block=False):
-        with self.lock:
-            self.pause_until=max(self.pause_until,time.monotonic()+seconds)
-            self.blocked=self.blocked or block
-
-    def get(self,path,params=None):
-        query=urllib.parse.urlencode(params or {})
-        last="unavailable"
-        for base in BASES:
-            for attempt in range(2):
-                self._wait()
-                try:
-                    req=urllib.request.Request(base+path+("?"+query if query else ""),headers={"User-Agent":"TradeSekansi-PatternBot/2.0"})
-                    with urllib.request.urlopen(req,timeout=self.timeout) as res:
-                        raw=res.read(25_000_001)
-                    if len(raw)>25_000_000: raise DataError("response too large")
-                    payload=json.loads(raw)
-                    if isinstance(payload,dict) and "code" in payload:
-                        raise DataError("Binance error code "+str(payload["code"]))
-                    return payload
-                except urllib.error.HTTPError as e:
-                    last=f"HTTP {e.code}"
-                    if e.code in (418,429):
-                        try: retry=float(e.headers.get("Retry-After","30"))
-                        except (ValueError,TypeError): retry=30.
-                        retry=max(1.,retry)
-                        if e.code==418 or retry>60 or attempt==1:
-                            self._pause(retry,True)
-                            raise RateLimited(f"Binance {e.code}: backoff; scan stopped") from None
-                        self._pause(retry); continue
-                    if e.code not in (403,451) and e.code<500:
-                        raise DataError(last) from None
-                    if e.code in (403,451): break
-                    time.sleep(.5*(attempt+1))
-                except (urllib.error.URLError,TimeoutError,OSError,json.JSONDecodeError):
-                    last="network or malformed JSON"; time.sleep(.25*(attempt+1))
-        raise DataError(last)
-
-    def universe(self,min_quote=1_000_000,symbols=None):
-        info=self.get("/api/v3/exchangeInfo")
-        all_symbols={s["symbol"] for s in info["symbols"] if s.get("status")=="TRADING"
-                     and s.get("quoteAsset")=="USDT" and s.get("isSpotTradingAllowed",False)
-                     and s.get("baseAsset") not in STABLE}
-        explicit=set(symbols or [])
-        rejected=sorted(explicit-all_symbols)
-        selected=all_symbols & explicit if explicit else all_symbols
-        ticker=self.get("/api/v3/ticker/24hr")
-        volumes={x["symbol"]:float(x.get("quoteVolume",0)) for x in ticker}
-        # 24h rolling USDT turnover, not base coin volume. Explicit symbols use same filter.
-        filtered=sorted((s for s in selected if volumes.get(s,0)>=min_quote),
-                        key=lambda s:(-volumes[s],s))
-        return filtered,{"eligible":len(all_symbols),"selected_before_liquidity":len(selected),
-                         "liquidity_excluded":len(selected)-len(filtered),"rejected":rejected}
+    def get(self, resource, params=None):
+        url = self.base + "/" + resource.lstrip("/")
+        if params:
+            url += "?" + urlencode(params)
+        for attempt in range(3):
+            self.acquire()
+            try:
+                with urllib.request.urlopen(url, timeout=15) as response:
+                    payload = json.loads(response.read(32_000_000))
+                if isinstance(payload, dict) and "code" in payload:
+                    raise DataError(f"{self.market} API {payload['code']}")
+                return payload
+            except HTTPError as exc:
+                reason = f"{self.market} HTTP {exc.code}"
+                if exc.code in (418, 429, 403, 451):
+                    error = RateLimited if exc.code in (418, 429) else DataError
+                    with self.gate:
+                        self.stop = (error, reason)
+                    raise error(reason) from None
+                if exc.code < 500:
+                    raise DataError(reason) from None
+            except (OSError, ValueError) as exc:
+                reason = type(exc).__name__
+            if attempt < 2:
+                time.sleep(2 ** attempt)
+        raise DataError(reason)
 
     def server_time(self):
-        return int(self.get("/api/v3/time")["serverTime"])
+        return int(self.get("time")["serverTime"])
 
-    def bars(self,symbol,interval,limit,as_of):
-        rows=self.get("/api/v3/klines",{"symbol":symbol,"interval":interval,"limit":limit})
-        return parse_klines(rows,interval,as_of)
+    def eligible(self, item):
+        if item.get("status") != "TRADING" or item.get("quoteAsset") != "USDT":
+            return False
+        if self.market == "spot":
+            return item.get("isSpotTradingAllowed") is True
+        return item.get("contractType") == "PERPETUAL" and item.get("marginAsset") == "USDT"
+
+    def universe(self, symbols=None):
+        records = self.get("exchangeInfo")["symbols"]
+        active = {r["symbol"] for r in records if self.eligible(r)}
+        if not active:
+            raise DataError("Empty active market")
+        requested = set(symbols or [])
+        selected = sorted(active & requested if requested else active)
+        return selected, dict(market=self.market, eligible=len(active), selected=selected,
+                              rejected=sorted(requested - active))
+
+    def bars(self, symbol, interval, limit, as_of):
+        size = INTERVAL_MS[interval]
+        end = int(as_of) // size * size - 1
+        data = self.get("klines", dict(symbol=symbol, interval=interval, limit=limit, endTime=end))
+        candles = parse_klines(data, interval, as_of)
+        if int(candles.close_t[-1]) != end:
+            raise DataError("Missing last closed candle")
+        return candles
+
 
 def parse_klines(rows,interval,as_of):
     """Binance close timestamp is inclusive; exclude any bar not fully closed at cutoff."""

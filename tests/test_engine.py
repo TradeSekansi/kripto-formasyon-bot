@@ -111,14 +111,15 @@ class TestDataDelivery(unittest.TestCase):
         with self.assertRaises(ValueError): parse_klines(rows,"1d",5*INTERVAL_MS["1d"])
     def test_stale_rejected(self):
         with self.assertRaises(DataError): parse_klines(self._rows(),"1d",10*INTERVAL_MS["1d"])
-    def test_universe_liquidity(self):
+    def test_all_active_without_turnover(self):
         api=Binance()
         info={"symbols":[{"symbol":s,"baseAsset":base,"quoteAsset":"USDT","status":status,"isSpotTradingAllowed":spot}
                           for s,base,status,spot in [("BTCUSDT","BTC","TRADING",True),("ABCUSDT","ABC","TRADING",True),
                               ("USDCUSDT","USDC","TRADING",True),("XYZUSDT","XYZ","BREAK",True),("DEFUSDT","DEF","TRADING",False)]]}
-        with patch.object(api,"get",side_effect=[info,[{"symbol":"BTCUSDT","quoteVolume":"2000000"},{"symbol":"ABCUSDT","quoteVolume":"1"}]]):
-            symbols,meta=api.universe(1000000)
-        self.assertEqual(symbols,["BTCUSDT"]); self.assertEqual(meta["liquidity_excluded"],1)
+        with patch.object(api,"get",return_value=info) as get:
+            symbols,meta=api.universe()
+        self.assertEqual(symbols,["ABCUSDT","BTCUSDT","USDCUSDT"])
+        get.assert_called_once_with("exchangeInfo")
     def test_state_repeat_and_cursor(self):
         b=series(DB_POINTS,boost=[60]); e=next(e for e in scan(b) if e.stage=="BREAK")
         with tempfile.TemporaryDirectory() as tmp:

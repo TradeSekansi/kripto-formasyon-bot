@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TradeSekansı — one scheduled Binance Spot scan. No orders."""
+"""TradeSekansı — one scheduled Binance scan. No orders."""
 import argparse, concurrent.futures, os, re, sys, time
 from pathlib import Path
 from formasyon.model import Config,INTERVAL_MS,utc
@@ -11,11 +11,11 @@ from formasyon.telegram import Telegram,caption
 def csv(x): return list(dict.fromkeys(s.strip() for s in (x or "").split(",") if s.strip()))
 def env(name,default): return os.getenv(name,default).strip() or default
 def cli():
-    p=argparse.ArgumentParser(description="TradeSekansı Kripto Formasyon Botu v2.2.1")
+    p=argparse.ArgumentParser(description="TradeSekansı Kripto Formasyon Botu v2.3")
     p.add_argument("--symbols",default=env("SYMBOLS",""),help="Boş: aktif Spot USDT pariteleri")
     p.add_argument("--timeframes",default=env("TIMEFRAMES","1d"))
-    p.add_argument("--min-quote",type=float,default=float(env("MIN_QUOTE_USDT","1000000")))
-    p.add_argument("--limit",type=int,default=int(env("CANDLE_LIMIT","360")))
+    p.add_argument("--market",choices=("spot","futures"),default="spot")
+    p.add_argument("--limit",type=int,default=int(env("CANDLE_LIMIT","1000")))
     p.add_argument("--workers",type=int,default=int(env("WORKERS","6")))
     p.add_argument("--catchup",type=int,default=int(env("CATCHUP_BARS","5")))
     p.add_argument("--alerts",default=env("ALERT_STAGES","NEAR,BREAK,RETEST"),help="NEAR,BREAK,WEAK,EXTENDED,RETEST,FAILED")
@@ -32,25 +32,31 @@ def cli():
 def main():
     a=cli()
     if a.test_telegram:
-        Telegram.from_env().message("✅ TradeSekansı Formasyon Botu v2.2.1 bağlantı testi.")
+        Telegram.from_env().message("✅ TradeSekansı Formasyon Botu v2.3 bağlantı testi.")
         print("Telegram test mesajı kabul edildi.")
         return 0
     tfs=csv(a.timeframes)
     symbols=[s.upper().split(":")[-1] for s in csv(a.symbols)]
+    if a.market=="futures":
+        symbols=[s.removesuffix(".P") for s in symbols]
+        if not symbols:
+            symbols=Path(__file__).with_name("binance_futures_usdt.txt").read_text(encoding="utf8").split()
+        if not a.dry_run:
+            raise ValueError("Futures verification only: use --dry-run")
     stages=set(csv(a.alerts)); allowed={"NEAR","BREAK","WEAK","EXTENDED","RETEST","FAILED"}
     if not tfs or any(t not in INTERVAL_MS for t in tfs): raise ValueError("unsupported timeframe")
-    if any(not re.fullmatch(r"[A-Z0-9]{4,25}",s) for s in symbols): raise ValueError("invalid symbol")
+    if any(not s.isalnum() or not s.endswith("USDT") for s in symbols): raise ValueError("invalid symbol")
     if not stages or not stages<=allowed: raise ValueError("invalid alert stages")
-    if not (0<=a.min_quote<float("inf") and 280<=a.limit<=1000 and 1<=a.workers<=12 and 1<=a.catchup<=20 and 1<=a.max_alerts<=200 and 0<=a.wick_tolerance<=.12):
+    if not (280<=a.limit<=1000 and 1<=a.workers<=12 and 1<=a.catchup<=20 and 1<=a.max_alerts<=200 and 0<=a.wick_tolerance<=.12):
         raise ValueError("configuration out of bounds")
     tg=None if a.dry_run else Telegram.from_env() # fail before any market scan if credentials missing
-    cfg=Config(side=a.side,penetration_atr=a.wick_tolerance); api=Binance()
+    cfg=Config(side=a.side,penetration_atr=a.wick_tolerance); api=Binance(a.market)
     start=time.monotonic(); cutoff=api.server_time()
-    universe,umeta=api.universe(a.min_quote,symbols or None)
+    universe,umeta=api.universe(symbols or None)
     output=Path(a.output); output.mkdir(parents=True,exist_ok=True)
     stat={"cutoff_utc":utc(cutoff),"geometry_wick_tolerance_atr":cfg.penetration_atr,"universe":umeta,"symbols":len(universe),
           "timeframes":tfs,"requested":len(universe)*len(tfs),"success":0,"failed":0,
-          "insufficient":0,"events":0,"eligible":0,"sent":0,"duplicates":0,
+          "short_history":[],"insufficient":0,"events":0,"eligible":0,"sent":0,"duplicates":0,
           "deferred":0,"correlated":0,"send_errors":0,"history_truncated":0,"dry_run":a.dry_run,"errors":[]}
     rows=[]; groups={}; failed_keys=set()
     if not universe:
@@ -68,7 +74,7 @@ def main():
                 try:
                     b,events=f.result()
                     if events is None:
-                        stat["insufficient"]+=1; continue
+                        stat["short_history"].append([s,tf,len(b)]); stat["insufficient"]+=1; continue
                     stat["success"]+=1
                     old=state.cursor(s,tf) if state else None
                     # Bounded catch-up. First scan only latest fully closed bar.
@@ -127,6 +133,7 @@ def main():
             for (s,tf),(b,_) in groups.items():
                 if (s,tf) not in failed_keys: state.advance(s,tf,b.t[-1])
         stat["seconds"]=round(time.monotonic()-start,2)
+        print("Market",a.market,"short history",stat["insufficient"],"rejected",len(umeta.get("rejected",[])),"selected alerts",stat["eligible"],"errors",stat["errors"][:3])
         write_json(output/"events.json",[row for row,_,_ in rows])
         write_json(output/"summary.json",stat)
         print(f"Tamamlandı: {stat['success']}/{stat['requested']} | hata {stat['failed']} | olay {stat['events']} | gönderilen {stat['sent']} | ertelenen {stat['deferred']} | {stat['seconds']} sn")
