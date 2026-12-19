@@ -29,6 +29,7 @@ class Binance:
         self.gate = threading.Lock()
         self.next_request = 0.0
         self.stop = None
+        self.truncated = {}
 
     def acquire(self):
         while True:
@@ -93,7 +94,18 @@ class Binance:
         size = INTERVAL_MS[interval]
         end = int(as_of) // size * size - 1
         data = self.get("klines", dict(symbol=symbol, interval=interval, limit=limit, endTime=end))
-        candles = parse_klines(data, interval, as_of)
+        # Relistings can leave whole missing periods. Keep only a continuous suffix.
+        starts = [int(row[0]) for row in data]
+        offset = 0
+        for i, (prev, current) in enumerate(zip(starts, starts[1:]), 1):
+            if current <= prev or (current-prev) % size:
+                raise DataError("Invalid candle order or alignment")
+            if current-prev > size:
+                offset = i
+        if offset:
+            with self.gate:
+                self.truncated[symbol + "/" + interval] = len(data)-offset
+        candles = parse_klines(data[offset:], interval, as_of)
         if int(candles.close_t[-1]) != end:
             raise DataError("Missing last closed candle")
         return candles

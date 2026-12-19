@@ -132,6 +132,9 @@ def main():
         if state:
             for (s,tf),(b,_) in groups.items():
                 if (s,tf) not in failed_keys: state.advance(s,tf,b.t[-1])
+        stat["continuous_after_gap"]=dict(api.truncated)
+        print("Kesintiden sonra kalan mumlar",stat["continuous_after_gap"])
+        print("Bildirim adayları",[(r["symbol"],e.stage) for r,e,_ in rows if e.stage in stages])
         stat["seconds"]=round(time.monotonic()-start,2)
         print("Market",a.market,"short history",stat["insufficient"],"rejected",len(umeta.get("rejected",[])),"selected alerts",stat["eligible"],"errors",stat["errors"][:3])
         write_json(output/"events.json",[row for row,_,_ in rows])

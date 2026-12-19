@@ -42,3 +42,15 @@ class TestFeeds(unittest.TestCase):
             self.assertEqual(get.call_args.args[1]["endTime"], day-1)
             with self.assertRaises(DataError):
                 api.bars("BTCUSDT", "1d", 1000, day*2)
+
+    def test_relisting_and_duplicate(self):
+        day = 86400000
+        rows = [[i*day, 1, 2, 1, 2, 5, (i+1)*day-1, 8] for i in (0, 4, 5)]
+        api = Binance()
+        with patch.object(api, "get", return_value=rows):
+            bars = api.bars("TESTUSDT", "1d", 1000, day*6)
+            self.assertEqual(list(bars.t), [4*day, 5*day])
+            self.assertEqual(api.truncated, {"TESTUSDT/1d": 2})
+            rows.insert(1, rows[0])
+            with self.assertRaises(DataError):
+                api.bars("TESTUSDT", "1d", 1000, day*6)

@@ -17,3 +17,12 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
+      - name: Spot coverage
+        if: github.ref == 'refs/heads/scan-v23'
+        run: python -u bot_scanner.py --market spot --dry-run
+      - uses: actions/upload-artifact@v4
+        if: always() && github.ref == 'refs/heads/scan-v23'
+        with:
+          name: spot-v23
+          path: output/
+          retention-days: 7
