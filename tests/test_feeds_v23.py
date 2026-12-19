@@ -54,3 +54,14 @@ class TestFeeds(unittest.TestCase):
             rows.insert(1, rows[0])
             with self.assertRaises(DataError):
                 api.bars("TESTUSDT", "1d", 1000, day*6)
+
+    def test_short_session_never_bridged(self):
+        day = 86400000
+        rows = [[i*day, 1, 2, 1, 2, 5, (i+1)*day-1, 8] for i in (0, 1, 2)]
+        api = Binance()
+        with patch.object(api, "get", return_value=rows):
+            rows[0][6] -= 1000
+            self.assertEqual(len(api.bars("TESTUSDT", "1d", 1000, day*3)), 2)
+            rows[-1][6] -= 1000
+            with self.assertRaises(DataError):
+                api.bars("TESTUSDT", "1d", 1000, day*3)

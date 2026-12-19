@@ -102,6 +102,12 @@ class Binance:
                 raise DataError("Invalid candle order or alignment")
             if current-prev > size:
                 offset = i
+        # Exclude any shortened session and all preceding history.
+        for i, row in enumerate(data):
+            if int(row[6]) - starts[i] != size - 1:
+                offset = max(offset, i + 1)
+        if offset == len(data):
+            raise DataError("No complete final candle")
         if offset:
             with self.gate:
                 self.truncated[symbol + "/" + interval] = len(data)-offset
