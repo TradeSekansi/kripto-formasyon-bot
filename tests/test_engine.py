@@ -136,7 +136,7 @@ class TestDataDelivery(unittest.TestCase):
             path=Path(tmp)/"test.png";draw(path,"TESTUSDT","1d",e,b)
             self.assertGreater(path.stat().st_size,10000);self.assertTrue(path.read_bytes().startswith(b"\x89PNG"))
             msg=caption("TESTUSDT","1d",e,b)
-            self.assertIn("Çift Dip",msg); self.assertIn("106.22",msg)
+            self.assertIn("Çift Dip",msg); self.assertIn("Onaylı Kırılım",msg); self.assertNotIn("Hacim",msg)
             tg=Telegram("123:fake_test_token","-123","42")
             with patch.object(tg,"_request",return_value={"message_id":1}) as m:
                 tg.photo(path,msg)

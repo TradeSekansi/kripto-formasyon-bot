@@ -1,7 +1,7 @@
 """No token fallback, no URL or response body in exceptions. Telegram is a notification channel only."""
 import os, re, json, urllib.request, urllib.parse, urllib.error, uuid, time
 from pathlib import Path
-from .model import NAMES,STAGES,utc
+from .card import title
 
 class TelegramError(Exception): pass
 class Telegram:
@@ -50,20 +50,5 @@ class Telegram:
         parts.append(f"--{boundary}--\r\n".encode())
         return self._request("sendPhoto",b"".join(parts),"multipart/form-data; boundary="+boundary)
 
-def price(x): return f"{x:.10g}"
 def caption(symbol,tf,e,b):
-    rv="Hesaplanamadı" if e.rvol is None else f"{e.rvol:.2f}x"
-    origin=f"İlk kırılım: {STAGES[e.breakout_stage]}\n" if e.breakout_stage else ""
-    alternatives=sorted({NAMES[p.kind] for p in e.alternatives if p.kind!=e.pattern.kind})
-    alt="Diğer olası yapı: "+", ".join(alternatives)+"\n" if alternatives else ""
-    contacts={"BASIC":"Temas: 4 (temel yapı; sınırlı temas)\n",
-              "MULTI":"Temas: 5+\n"}.get(e.pattern.contact_grade,"")
-    return (f"{symbol} · {tf} | {NAMES[e.pattern.kind]}\n"
-            f"{'🟢 Yukarı' if e.direction==1 else '🔴 Aşağı'} · {STAGES[e.stage]}\n"
-            f"{origin}{contacts}{alt}"
-            f"Kapanış: {price(e.price)} | Seviye: {price(e.level)}\n"
-            f"Uzaklık (yönlü): {e.distance:+.2f} ATR | Hacim (20 mum): {rv}\n"
-            f"Mum kapanışı: {utc(b.close_t[e.i]+1)[:16].replace('T',' ')} UTC\n"
-            f"Formasyon: {utc(b.t[e.pattern.start])[:10]} → {utc(b.t[e.pattern.end])[:10]}\n"
-            f"Pivot onayı: {utc(b.close_t[e.pattern.born]+1)[:16].replace('T',' ')} UTC\n"
-            "Teknik gözlem — otomatik işlem emri değildir.")
+    return title(symbol,tf,e)

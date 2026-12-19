@@ -5,7 +5,7 @@ from fixtures import series, CUP_POINTS, examples
 from formasyon.model import Config, Line, Pattern, Event
 from formasyon.engine import classify_envelope, scan, _merge_events, _same_event_level, _rounded_cup
 from formasyon.io import event_dict
-from formasyon.telegram import caption
+from formasyon.card import structure
 
 SHAPES = {
     "ASC_TRI": (0,.35), "DESC_TRI":(-.35,0), "SYM_TRI":(-.22,.22),
@@ -107,7 +107,7 @@ class ClassificationV22(unittest.TestCase):
                 if e.pattern.contact_grade:
                     n=len(e.pattern.upper.touches)+len(e.pattern.lower.touches)
                     self.assertEqual(row["contact_grade"],"BASIC" if n<5 else "MULTI")
-                    self.assertIn("Temas:",caption("TESTUSDT","1d",e,b))
+                    self.assertIn("4 temas" if n==4 else "5+ temas",structure(e.pattern))
 
     def test_alternatives_prefix_invariance(self):
         for kind,b,d in examples():

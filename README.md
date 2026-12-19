@@ -57,7 +57,7 @@ VCP ve harmonik formasyonlar bilinçli olarak bu sürüme eklenmedi. Onlar için
 
 ### Bildirim görünümü
 
-Her Telegram bildirimi tek portre görseli ile gönderilir: üstte gerçek mum ve hacim grafiği, altta ana formasyonun temsili şeması. Şema fiyat verisi veya tahmin değildir. Mesaj açıklaması kırılım bilgilerini ve varsa alternatif geometrinin adını içerir. Varsayılan olarak NEAR, BREAK ve RETEST (yalnız yukarı yön) açıktır. GitHub Variables içinde önceden ALERT_STAGES tanımlandıysa yeni varsayılanı geçersiz kılar; NEAR,BREAK,RETEST olarak güncellenmelidir. Retest, önceden zayıf kırılımdan da gelebilir ve ilk kırılımın aşaması açıklamada belirtilir.
+V2.4 bildirimlerinde küçük şema, fiyat grafiği, kapanış, ilgili seviye, yüzde fark, formasyon süresi ve Türkiye saati tek kartta yer alır. Yakınlık yüzdesi kapanışa, kırılım sonrası fark ise seviyeye göre hesaplanır. Hacim sinyal hesabında kalır. Varsayılan olarak NEAR, BREAK ve RETEST (yalnız yukarı yön) açıktır. GitHub Variables içinde önceden ALERT_STAGES tanımlandıysa yeni varsayılanı geçersiz kılar; NEAR,BREAK,RETEST olarak güncellenmelidir. Retest, önceden zayıf kırılımdan da gelebilir ve ilk kırılımın aşaması açıklamada belirtilir.
 
 ### Olaylar
 
@@ -78,7 +78,7 @@ Kanal yapısının aşağı kırılımı sadece SIDE=both ile bildirilir; bu, sp
 
 - `output/summary.json`: Taranan, yetersiz veri, hata, elenen, olay, bildirim ve ertelenen sayıları.
 - `output/events.json`: Seviye, fiyat, ATR, hacim, oluşum ve onay zamanı; gönderim seçilmese bile tespit edilen son olaylar.
-- `output/charts/`: Olay anındaki donmuş geometriyle kapanmış mum ve hacim grafiği.
+- `output/charts/`: Olay anındaki donmuş geometriyle kapanmış mum grafiği.
 - SQLite, yalnız başarılı bildirimin anahtarını ve son taranan mumu yazar. İlk tarama sadece son kapanmış mumu kullanır. İlerleyen turlarda en fazla CATCHUP_BARS geçmiş mum telafi edilir. Bildirim sınırına gelirse raporda ertelenenler gösterilir, ilgili paritenin cursor'u ileri alınmaz.
 - Aynı mum/yön ve aynı seviyedeki veya örtüşen pencerelerde yakın seviyedeki yapılar tek olay olarak birleştirilir. Ana şekil geometrik kaliteye göre seçilir; alternatiflerin tam çizgileri ve seviyeleri JSON’da `alternative_patterns` alanında saklanır. Retest/failure tek ana kırılım seviyesinden izlenir. Eski sürümle uyumlu olarak aynı tür/yön/mum için en yüksek kaliteli tek ana olay tutulur; farklı seviyeli aynı tür fırsatlar bu nedenle elenebilir. Dış bildirim filtresi ek güvence olarak devam eder.
 - GitHub cache kalıcı veritabanı garantisi vermez: kayıp/temizleme halinde tekrar bildirimi veya kaçırılan geçmiş olay olabilir. Telegram bağlantısı belirsiz kesilirse gerçek teslim ile DB yazımı atomik değildir. Tam bir "exactly once" garantisi yoktur.

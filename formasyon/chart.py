@@ -5,7 +5,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.collections import LineCollection,PolyCollection
-from matplotlib.ticker import FuncFormatter
+from matplotlib.patches import Rectangle
+from .card import details, pair, period, price, stamp, structure, STYLES
 from .model import NAMES,STAGES,utc
 from .schematic import draw_schematic
 
@@ -13,19 +14,16 @@ def draw(path,symbol,tf,e,b):
     p=e.pattern; start=max(0,p.start-10); end=e.i
     # Include formation and exact event, not later candles even in a catch-up run.
     x=np.arange(start,end+1); colors=np.where(b.c[x]>=b.o[x],"#2bd3a0","#f46d75")
-    # One portrait photo: actual candles + volume above, illustrative form below.
-    fig=plt.figure(figsize=(9,10.2),facecolor="#0d1421")
-    grid=fig.add_gridspec(3,1,height_ratios=(5.0,1.0,2.4),hspace=.24)
-    ax=fig.add_subplot(grid[0]); vol=fig.add_subplot(grid[1],sharex=ax)
-    scheme=fig.add_subplot(grid[2])
-    # Keep the two market panels close while leaving room before the schematic.
-    ax.tick_params(labelbottom=False)
+    bg="#0b1524"
+    fig=plt.figure(figsize=(9,10.6),facecolor=bg)
+    ax=fig.add_axes([.05,.447,.765,.367],facecolor=bg)
+    scheme=fig.add_axes([.645,.827,.315,.078])
     try:
-        for a in (ax,vol):
-            a.set_facecolor("#111c2c"); a.tick_params(colors="#b2bfd1",labelsize=9)
-            a.grid(color="#263449",alpha=.65,linewidth=.65)
-            for sp in a.spines.values(): sp.set_color("#253449")
-            a.yaxis.tick_right()
+        for sp in ax.spines.values():
+            sp.set_visible(False)
+        ax.set_axisbelow(True)
+        ax.grid(color="#243346",lw=.75)
+        ax.tick_params(length=0,labelleft=False,colors="#aabbd1",labelsize=13,pad=8)
         ax.add_collection(LineCollection([[(i,b.l[i]),(i,b.h[i])] for i in x],colors=colors,linewidths=.35 if len(x)>500 else .9))
         bodies=[]
         for i in x:
@@ -67,7 +65,7 @@ def draw(path,symbol,tf,e,b):
                 exact=abs(real-fitted)<=max(abs(real)*1e-10,1e-12)
                 if not exact:
                     ax.plot([i,i],[real,fitted],color=color,lw=.65,alpha=.8,ls=":")
-                ax.scatter([i],[real],s=26,facecolors=color if exact else "#111c2c",edgecolors=color,zorder=6)
+                ax.scatter([i],[real],s=57,facecolors=bg,edgecolors="#ecf4ff" if exact else color,linewidths=1.6,zorder=6)
         if p.kind.endswith("FLAG"):
             i,j=p.anchors[:2];d=1 if p.kind=="BULL_FLAG" else -1
             ys=[b.l[i],b.h[j]] if d==1 else [b.h[i],b.l[j]]
@@ -88,22 +86,51 @@ def draw(path,symbol,tf,e,b):
             ax.plot([e.breakout_i,e.i],[e.level,e.level],color="#f5ce79",ls="--",lw=1.1,label="Sabit kırılım seviyesi")
         else:
             ax.scatter([e.i],[e.level],s=32,c="#f5ce79",marker="_",zorder=7,label="Olay seviyesi")
-        ax.axvline(e.i,color="#9caec9",ls=":",lw=1.0)
-        ax.scatter([e.i],[e.price],s=65,c="#2bd3a0" if e.direction==1 else "#f46d75",marker="^" if e.direction==1 else "v",zorder=8)
-        ax.autoscale_view(); ax.set_xlim(start-.8,end+2)
-        ax.yaxis.set_major_formatter(FuncFormatter(lambda v,_:f"{v:.7g}"))
-        vol.bar(x,b.v[x],color=colors,width=.65,alpha=.7)
-        vol.set_ylabel("Hacim",color="#a7bbdc",fontsize=9)
-        ticks=np.unique(np.linspace(start,end,6,dtype=int)); vol.set_xticks(ticks)
-        vol.set_xticklabels([utc(b.t[i])[5:16].replace("T"," ") for i in ticks],fontsize=8)
-        ax.legend(facecolor="#111c2c",edgecolor="#263449",labelcolor="#b2bfd1",fontsize=8,loc="upper left")
+        ax.autoscale_view()
+        ax.set_xlim(start-1,end+max(1,len(x)*.025))
+        ax.margins(y=.09)
+        ticks=np.linspace(start,end,4,dtype=int)
+        ax.set_xticks(ticks)
+        fmt = slice(2,10) if len(x)>365 else slice(5,10)
+        labels=[utc(b.t[i])[fmt].split("-") for i in ticks]
+        if tf=="1d":
+            ax.set_xticklabels([".".join(reversed(items)) for items in labels])
+        else:
+            ax.set_xticklabels([stamp(b.t[i]).split("  ·  ")[0][:-5]+" "+stamp(b.t[i]).split("  ·  ")[1][:5] for i in ticks],fontsize=11)
+        line_color=colors[-1]
+        ax.annotate(price(e.price),xy=(end,e.price),xytext=(1.025,e.price),
+                    textcoords=("axes fraction","data"),va="center",ha="left",
+                    fontsize=min(15,84/len(price(e.price))),weight="bold",color=bg,
+                    bbox=dict(boxstyle="round,pad=.3",fc=line_color,ec="none"),
+                    arrowprops=dict(arrowstyle="-",color=line_color,lw=1.8))
         draw_schematic(scheme,p.kind)
-        fig.text(.07,.962,f"{symbol}  ·  {tf.upper()}   |   {NAMES[p.kind]}",color="#eef5ff",fontsize=18,fontweight="bold")
-        grade={"BASIC":"  |  4 temas","MULTI":"  |  5+ temas"}.get(p.contact_grade,"")
-        fig.text(.07,.93,f"{STAGES[e.stage]}  ·  {e.price:.9g}  |  Seviye: {e.level:.9g}"+grade,color="#9dbde9",fontsize=11)
-        fig.text(.07,.902,"GERÇEK MUM GRAFİĞİ  ·  Düz: formasyon  |  Kesik: uzantı  |  Nokta: temas",color="#94a7c0",fontsize=9)
-        fig.text(.07,.022,f"{utc(b.close_t[e.i]+1)[:16].replace('T',' ')} UTC  •  Kapanmış mumlar",color="#94a7c0",fontsize=9)
-        fig.subplots_adjust(left=.07,right=.85,top=.883,bottom=.055)
+        scheme.set_axis_off()
+        scheme.set_ylim(0,1)
+        for label in scheme.texts:
+            label.set_visible(False)
+
+        def put(x,y,value,size,color="#f1f6ff",bold=False,right=False,width=.88):
+            item=fig.text(x,y,value,ha="right" if right else "left",va="center",
+                          fontsize=size,color=color,weight="bold" if bold else "normal")
+            measured=item.get_window_extent(fig.canvas.get_renderer()).width
+            if measured>width*fig.bbox.width:
+                item.set_fontsize(size*width*fig.bbox.width/measured)
+
+        muted="#aebed2"
+        put(.05,.943,pair(symbol),36,bold=True,width=.60)
+        put(.95,.943,"Spot · "+period(tf),23,muted,True,True,.26)
+        put(.05,.867,NAMES[p.kind],24,bold=True,width=.56)
+        fig.add_artist(Rectangle((0,0),1,.38,transform=fig.transFigure,color="#1b1d30",zorder=-1))
+        tone=STYLES[e.stage][1]
+        label,summary=details(e)
+        put(.05,.333,"●  "+STAGES[e.stage],25,tone,True)
+        put(.05,.273,summary,27,bold=True)
+        for y,name,value in ((.201,"Kapanış",e.price),(.151,label,e.level)):
+            put(.05,y,name,20,muted,width=.44)
+            put(.95,y,price(value),22,bold=True,right=True,width=.43)
+        fig.add_artist(plt.Line2D([.05,.95],[.115,.115],transform=fig.transFigure,color="#404354",lw=1))
+        put(.05,.080,structure(p),17,bold=True)
+        put(.05,.034,stamp(b.close_t[e.i]+1),15,muted)
         Path(path).parent.mkdir(parents=True,exist_ok=True)
         fig.savefig(path,dpi=250 if len(x)>500 else 135,facecolor=fig.get_facecolor())
     finally: plt.close(fig)
