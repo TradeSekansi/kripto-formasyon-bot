@@ -1,22 +1,23 @@
-# TradeSekansı — Kripto Formasyon Botu v2.2.1
+# TradeSekansı — Kripto Formasyon Botu v2.3
 
 Binance Spot USDT paritelerini tarayan, yalnızca **kapanmış mumlarla** çalışması tasarlanan Python botu. Telegram'a formasyon grafiği ve olay açıklaması gönderir. Borsada emir vermez, API anahtarı istemez.
 
-> **V2.2.1:** 49 çevrimdışı yazılım testi, 168 ideal şekil ve 5 paritede 1.550 günlük kapalı mum karşılaştırması tamamlandı. Bütün formasyonların gerçek piyasa doğruluğu kanıtlanmadı. GitHub çevrimdışı testleri ayrı deneme dalında geçti; yeni sürümün gerçek Telegram ve Binance bağlantısı henüz doğrulanmadı; strateji kârlılığı test edilmedi. İlk çalışma mutlaka deneme (dry-run) olmalı.
+Otomatik tarama Spot USDT içindir. Her çalışmada aktif liste yeniden alınır. Hacim alt sınırı yoktur. Veri sağlayıcıya en son kapanan mumun bitiş saati gönderilir. 60 mumdan kısa geçmişler ayrı raporlanır. İlk taramada yalnız son kapanış bildirilir.
 
 ## Önce güvenlik
 
-Eski projede açık kaynak içinde Telegram token'ı bulunuyordu. BotFather'dan eski token'ı iptal edip yeni token üretin. Yeni anahtarı GitHub Secrets dışında bir yere yazmayın. Bu sürümün kaynak kodunda gerçek token veya sohbet kimliği yoktur. Bot token'ı bulunmadığında canlı çalışma başlamaz.
+Eski projede açık kaynak içinde Telegram token'ı bulunuyordu. BotFather'dan eski token'ı iptal edip yeni token üretin. Yeni anahtarı GitHub Secrets dışında bir yere yazmayın. Bu sürümde eski token veya sohbet kimliği yoktur. Bot token'ı bulunmadığında canlı çalışma başlamaz.
 
 ## iPhone üzerinden kullanım
 
-V2.2.1 eski botun yerine ana dalda çalışacak şekilde hazırlanmıştır. İlk canlı kurulum için eski açık tokenı iptal edin ve yeni Secrets kayıtlarını oluşturun. Önceki sürüm Git geçmişinde kalır. `telegram-v221-test` ayrı dalı yalnız bağlantı testi içindir; otomatik tarama kapalıdır. Kodu elle düzenlemeniz gerekmez.
+Futures kontrolü için `python bot_scanner.py --market futures --dry-run` kullanılır. Listedeki 772 parite aktif USDT sürekli sözleşmeleriyle eşleştirilir. Erişim hatasında tarama durur. Spot verisiyle ikame yapılmaz. Futures bildirimleri kapalıdır.
+
 
 1. GitHub projesinde **Settings → Secrets and variables → Actions** menüsünü açın.
 2. **Secrets** bölümünde yeni `TELEGRAM_BOT_TOKEN` ve `TELEGRAM_CHAT_ID` kayıtlarını oluşturun. Konu başlıklı Telegram grubunda isteğe bağlı `TELEGRAM_THREAD_ID` girin.
 3. **Actions → Formasyon v2 çevrimdışı testler** bölümünde son çalışmanın yeşil olduğunu kontrol edin.
-4. **Actions → Telegram v2.2.1 grafik testi → Run workflow** (main). Bu, sentetik veriden oluşturulan ve TEST olarak işaretlenen tek bir grafik + şema mesajı gönderir. Gerçek piyasa sinyali değildir.
-5. **Actions → Kripto Formasyon v2.2.1 (Telegram) → Run workflow**. İlk deneme için pariteleri `BTCUSDT,ETHUSDT,SOLUSDT`, zaman dilimini `1d` bırakın ve **dry_run açık** olsun.
+4. **Actions → Telegram v2.2.1 grafik testi → Run workflow**. Bu, gerçek bir test mesajı gönderir.
+5. **Actions → Kripto Formasyon v2.3 (Telegram) → Run workflow**. İlk deneme için pariteleri `BTCUSDT,ETHUSDT,SOLUSDT`, zaman dilimini `1d` bırakın ve **dry_run açık** olsun.
 6. Çalışma bittiğinde **Artifacts** bölümündeki tarama raporunu indirin. Kapanmış mum, seviye ve grafikler birbiriyle uyuşuyorsa ikinci denemede dry_run kapatılabilir.
 7. Zamanlama varsayılan olarak her gün 00:10 UTC (Türkiye'de 03:10). GitHub Actions zamanlaması kesin saat garantisi vermez.
 
@@ -24,18 +25,14 @@ V2.2.1 eski botun yerine ana dalda çalışacak şekilde hazırlanmıştır. İl
 
 | Değişken | Varsayılan | Anlamı |
 | --- | --- | --- |
-| SYMBOLS | boş | Aktif spot USDT çiftleri, likidite filtresinden sonra |
 | TIMEFRAMES | 1d | 15m,30m,1h,2h,4h,6h,8h,12h,1d |
-| MIN_QUOTE_USDT | 1000000 | Son 24 saat USDT işlem hacmi; 0 yaparsanız eşik kaldırılır |
 | WORKERS | 6 | Eşzamanlı veri istekleri |
-| CANDLE_LIMIT | 360 | Her parite için çekilen mum, 280–1000 |
 | CATCHUP_BARS | 5 | Cursor varsa kaç geçmiş mumun telafi edileceği, 1–20 |
 | ALERT_STAGES | NEAR,BREAK,RETEST | Telegram'a gidecek olaylar |
 | WICK_TOLERANCE_ATR | 0 | Sıfırda formasyonun fitilini dahi kesmez; gürültü toleransı istenirse 0–0,12 ATR (gövde hiçbir zaman kesilemez) |
 | SIDE | long | long: yalnızca yukarı; both: iki yönlü teknik gözlem |
 | MAX_ALERTS | 50 | Tur başına en fazla grafik/bildirim denemesi (1–200) |
 
-Seçilen tüm pariteler, elle belirtilenler dahil, aktif Spot USDT ve 24 saatlik hacim filtresinden geçer. Bilinen sabit coin bazları elenir; liste yeni sabit coinler çıktıkça güncellenebilir. Uygun olmayan pariteler özet raporunda sayılır.
 
 **Önemli zaman dilimi tercihi:** Varsayılan otomatik iş günlük mumlar içindir. 4h taramayı otomatikleştirmek için cron'u `10 */4 * * *`, 1h için `10 * * * *` yapmanız gerekir. 15m için `10,25,40,55 * * * *` düşünülebilir, ancak yoğunluk ve API sınırları nedeniyle önce küçük bir liste ile test edin. Birden fazla zaman dilimi etkinleştirildiğinde gerek duyduğunuz en kısa dilime göre zamanlayın. Kısa zaman dilimleri günlük cron'da tüm kapanışları yakalamaz; 5 mumluk telafi de eksik kalabilir. GitHub Actions gerçek zamanlı bir servis değildir.
 
@@ -94,10 +91,8 @@ Kanal yapısının aşağı kırılımı sadece SIDE=both ile bildirilir; bu, sp
 - CSV backtest: `python -m formasyon.backtest tarihsel.csv --timeframe 1d --output output/backtest.json`
 - CSV sütunları: open_time_ms, open, high, low, close, volume, isteğe bağlı quote_volume. Kronolojik, aralıksız ve kapanmış mumlardan oluşmalı.
 - Son %30 dönem ayrıdır; %0,20 gidiş-dönüş komisyon, sonraki açılışta giriş, gap'te açılış fiyatı, stop/hedef aynı mumda stop önceliği. Basit bir araştırma protokolüdür, portföy simülasyonu değildir.
-- V2.2 geometri sonuçları için `TEST_RAPORU.md`, `KAYNAKLAR.md` ve araştırma ZIP paketindeki karşılaştırma dosyaları. Kullanıcının yüklediği ham CSV, gerçek mum grafiği ve JSON sonuçları GitHub’a aktarılmadı.
 - Verileri yeniden karşılaştırmak: `PYTHONPATH=. python examples/validate_v22.py --data /csv-klasoru --cutoff 2026-12-18 --output output/validation.json --prefix`. Orijinal TradingView CSV’leri gerekli; paket içinde yer almaz.
 - Eşik duyarlılığı: `PYTHONPATH=. python examples/sensitivity_v22.py --data /csv-klasoru --cutoff 2026-12-18 --output output/sensitivity.json`.
 
 **Riskler:** sabit eşikler piyasa ve zaman dilimine göre başarısız olabilir. Güncel evren ile geçmiş backtest evreni farklıdır. Likidite, spread ve kayma geçmişte tüm evren için modellenmemiştir. Test sonucu yatırım önerisi veya garanti değildir.
 
-Arşiv: GEOMETRI_TEST_RAPORU.md V2.1 geometri denetimidir. V2_ESKI_TEST_RAPORU.md V2 arşividir. Hiçbiri V2.2 işlem performansı değildir. Eski grafik ve JSON arşivleri yalnız önceki teslim paketindedir.

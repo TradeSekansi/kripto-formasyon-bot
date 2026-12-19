@@ -1,2 +1,2 @@
-"""TradeSekansı — Kripto Formasyon v2.2.1."""
-__version__ = "2.2.1"
+"""TradeSekansı — Kripto Formasyon v2.3."""
+__version__ = "2.3"

@@ -1,4 +1,4 @@
-name: Kripto Formasyon v2 (Telegram)
+name: Kripto Formasyon v2.3 (Telegram)
 on:
   schedule:
     - cron: '10 0 * * *'
@@ -23,6 +23,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   scan:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -51,7 +52,7 @@ jobs:
           TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
           SYMBOLS: ${{ inputs.symbols || '' }}
           TIMEFRAMES: ${{ inputs.timeframes || vars.TIMEFRAMES || '1d' }}
-          CANDLE_LIMIT: ${{ '1000' }}
+          CANDLE_LIMIT: '1000'
           WORKERS: ${{ vars.WORKERS || '6' }}
           CATCHUP_BARS: ${{ vars.CATCHUP_BARS || '5' }}
           SIDE: ${{ vars.SIDE || 'long' }}
