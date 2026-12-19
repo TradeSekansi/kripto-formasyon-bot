@@ -62,3 +62,11 @@ def title(symbol,tf,e):
     if e.breakout_stage == "WEAK":
         result += " · İlk kırılım zayıf"
     return result
+
+
+def volume_text(ratio):
+    if ratio is None:
+        return "Veri yok"
+    if 0 < ratio < .01:
+        return "< 0,01× ortalama"
+    return f"{ratio:.2f}× ortalama".replace(".", ",")

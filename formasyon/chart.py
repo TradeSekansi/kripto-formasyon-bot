@@ -6,7 +6,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.collections import LineCollection,PolyCollection
 from matplotlib.patches import Rectangle
-from .card import details, pair, period, price, stamp, structure, STYLES
+from .card import details, pair, period, price, stamp, structure, STYLES, volume_text
 from .model import NAMES,STAGES,utc
 from .schematic import draw_schematic
 
@@ -15,8 +15,8 @@ def draw(path,symbol,tf,e,b):
     # Include formation and exact event, not later candles even in a catch-up run.
     x=np.arange(start,end+1); colors=np.where(b.c[x]>=b.o[x],"#2bd3a0","#f46d75")
     bg="#0b1524"
-    fig=plt.figure(figsize=(9,10.6),facecolor=bg)
-    ax=fig.add_axes([.05,.447,.765,.367],facecolor=bg)
+    fig=plt.figure(figsize=(9,11.2),facecolor=bg)
+    ax=fig.add_axes([.05,.477,.765,.337],facecolor=bg)
     scheme=fig.add_axes([.645,.827,.315,.078])
     try:
         for sp in ax.spines.values():
@@ -120,14 +120,16 @@ def draw(path,symbol,tf,e,b):
         put(.05,.943,pair(symbol),36,bold=True,width=.60)
         put(.95,.943,"Spot · "+period(tf),23,muted,True,True,.26)
         put(.05,.867,NAMES[p.kind],24,bold=True,width=.56)
-        fig.add_artist(Rectangle((0,0),1,.38,transform=fig.transFigure,color="#1b1d30",zorder=-1))
+        fig.add_artist(Rectangle((0,0),1,.412,transform=fig.transFigure,color="#1b1d30",zorder=-1))
         tone=STYLES[e.stage][1]
         label,summary=details(e)
-        put(.05,.333,"●  "+STAGES[e.stage],25,tone,True)
-        put(.05,.273,summary,27,bold=True)
-        for y,name,value in ((.201,"Kapanış",e.price),(.151,label,e.level)):
+        put(.05,.371,"●  "+STAGES[e.stage],25,tone,True)
+        put(.05,.315,summary,27,bold=True)
+        for y,name,value in ((.252,"Kapanış",e.price),(.202,label,e.level)):
             put(.05,y,name,20,muted,width=.44)
             put(.95,y,price(value),22,bold=True,right=True,width=.43)
+        put(.05,.152,"Hacim (20 mum)",19,muted,width=.44)
+        put(.95,.152,volume_text(e.rvol),20,bold=True,right=True,width=.43)
         fig.add_artist(plt.Line2D([.05,.95],[.115,.115],transform=fig.transFigure,color="#404354",lw=1))
         put(.05,.080,structure(p),17,bold=True)
         put(.05,.034,stamp(b.close_t[e.i]+1),15,muted)

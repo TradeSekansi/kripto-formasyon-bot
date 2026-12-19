@@ -26,3 +26,10 @@ class CardTests(unittest.TestCase):
 
     def test_turkish_time(self):
         self.assertEqual(stamp(0),"1 Oca 1970  ·  03.00 TSİ")
+
+    def test_card_volume(self):
+        from formasyon.card import volume_text
+        self.assertEqual(volume_text(.57), "0,57× ortalama")
+        self.assertEqual(volume_text(2.4), "2,40× ortalama")
+        self.assertEqual(volume_text(None), "Veri yok")
+        self.assertEqual(volume_text(0), "0,00× ortalama")
